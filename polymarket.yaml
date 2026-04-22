@@ -1,0 +1,20 @@
+# Goldsky Mirror pipeline: stream polymarket.user_positions to webhook.
+# Deploy with: goldsky deploy (after setting GOLDSKY_WEBHOOK_URL or editing sink url below).
+name: polymarket
+version: 3
+resource_size: s
+apiVersion: 3
+sources:
+  source_1:
+    dataset_name: polymarket.user_positions
+    version: 1.0.0
+    type: dataset
+    start_at: earliest
+transforms: {}
+sinks:
+  sink_2:
+    url: https://c297-2409-40d1-10-edc8-a43e-cb8a-d4ce-6b8f.ngrok-free.app/webhook
+    type: webhook
+    one_row_per_request: false
+    from: source_1
+use_dedicated_ip: false
