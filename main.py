@@ -57,7 +57,7 @@ async def analyze_wallet(wallet_address: str) -> dict:
         raise ValueError(f"Invalid wallet address: {wallet_address}")
     
     print(f"Fetching resolved markets...")
-    markets = fetch_resolved_markets()
+    markets = await fetch_resolved_markets()
     print(f"Found {len(markets)} resolved markets")
     
     print(f"Fetching trades for wallet {wallet_address}...")
@@ -65,7 +65,7 @@ async def analyze_wallet(wallet_address: str) -> dict:
     print(f"Found {len(trades)} trades")
     
     print("Calculating metrics...")
-    metrics = calculate_metrics(wallet_address, trades, markets)
+    metrics = await calculate_metrics(wallet_address, trades, markets)
     
     return metrics
 

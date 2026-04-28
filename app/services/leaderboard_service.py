@@ -126,6 +126,9 @@ def process_trader_data_points(
     worst_loss = Decimal('0')
     all_losses = []
     stakes_list = []
+    all_trade_pnls: list = []       # every realized PnL (wins + losses)
+    winning_trade_pnls: list = []   # positive realized PnL values only
+    total_win_pnl = 0.0             # sum of winning PnL (for average_win)
     
     # Buy/Sell Volume (New tracked metrics)
     buy_volume = Decimal('0')
@@ -179,6 +182,7 @@ def process_trader_data_points(
         equity_curve.append(running_pnl_accumulator)
         
         total_trades_with_pnl += 1
+        all_trade_pnls.append(pnl_val)
         if pnl_val > 0:
             winning_trades_count += 1
             stakes_of_wins += stake
@@ -187,6 +191,8 @@ def process_trader_data_points(
             current_streak = temp_streak
             longest_streak = max(longest_streak, temp_streak)
             if pnl_val > largest_win: largest_win = pnl_val
+            winning_trade_pnls.append(pnl_val)
+            total_win_pnl += pnl_val
         elif pnl_val < 0:
             total_losses += 1
             temp_streak = 0
@@ -275,6 +281,10 @@ def process_trader_data_points(
         "buy_volume": float(buy_volume),
         "sell_volume": float(sell_volume),
         "largest_win": float(largest_win),
+        "equity_curve": equity_curve,
+        "all_trade_pnls": all_trade_pnls,
+        "winning_trade_pnls": winning_trade_pnls,
+        "average_win": (total_win_pnl / winning_trades_count) if winning_trades_count > 0 else 0.0,
         "user_tag": user_tag,
         "streaks": {
             "longest_streak": longest_streak,
@@ -848,7 +858,27 @@ def calculate_scores_and_rank(
         t['score_win_rate'] = calculate_win_score(win_rate_trade, win_rate_stake)
         t['score_roi'] = calculate_new_roi_score(roi_raw / 100.0)
         t['score_pnl'] = calculate_pnl_score(pnl_total)
-        t['score_risk'] = calculate_risk_score(worst_loss, total_stakes, config, all_losses)
+
+        # Equity-curve risk score (replaces simple worst_loss/total_stakes ratio)
+        from app.services.risk_scoring import compute_risk_score as _compute_risk_score
+        _risk = _compute_risk_score(
+            equity_curve=t.get('equity_curve', [0.0]),
+            total_predictions=num_predictions,
+            largest_loss=worst_loss,
+            average_win=t.get('average_win', 0.0),
+            winning_trade_pnls=t.get('winning_trade_pnls', []),
+            all_trade_pnls=t.get('all_trade_pnls', []),
+        )
+        t['risk_components'] = {
+            'label': _risk.label,
+            'drawdown_score': _risk.drawdown_score,
+            'loss_severity_score': _risk.loss_severity_score,
+            'max_drawdown_units': _risk.max_drawdown_units,
+            'p90_drawdown_units': _risk.p90_drawdown_units,
+            'reference_scale': _risk.reference_scale,
+        }
+        # Convert to 0-1 where higher = more risky (pipeline convention)
+        t['score_risk'] = (1.0 - _risk.risk_score / 100.0) if _risk.risk_score is not None else 0.5
         risk_factor = 1.0 - t['score_risk']
 
         # 2. Bayesian Shrinkage (Metadata/Display)
@@ -864,26 +894,26 @@ def calculate_scores_and_rank(
         # 3. Final Rating Calculation
         confidence_multiplier = calculate_confidence_score(num_predictions)
         t['confidence_score'] = confidence_multiplier
-        
+
         weighted_sum = (
-            config.weight_win_rate * t['score_win_rate'] + 
-            config.weight_roi * t['score_roi'] + 
-            config.weight_pnl * t['score_pnl'] + 
+            config.weight_win_rate * t['score_win_rate'] +
+            config.weight_roi * t['score_roi'] +
+            config.weight_pnl * t['score_pnl'] +
             config.weight_risk * risk_factor
         )
-        
+
         final_score = 100.0 * confidence_multiplier * weighted_sum
-        
+
         # Bonuses
         polyrating_bonus = get_polyrating_bonus(total_trades, t['score_win_rate'])
         final_score *= (1.0 + polyrating_bonus)
-        
+
         stake_yield_bonus_pct = get_stake_yield_bonus_pct(num_predictions, roi_raw)
         final_score *= (1.0 + stake_yield_bonus_pct / 100.0)
-        
+
         t['final_score'] = clamp(final_score, 0, 99.9)
         t['risk_score'] = t['score_risk']
-        
+
         # Scale for UI Compatibility
         t['score_win_rate'] *= 100.0
         t['score_roi'] *= 100.0
@@ -1004,7 +1034,27 @@ def calculate_scores_and_rank_with_percentiles(
         t['score_win_rate'] = calculate_win_score(win_rate_trade, win_rate_stake)
         t['score_roi'] = calculate_new_roi_score(roi_raw / 100.0)
         t['score_pnl'] = calculate_pnl_score(pnl_total)
-        t['score_risk'] = calculate_risk_score(worst_loss, total_stakes, config, all_losses)
+
+        # Equity-curve risk score (replaces simple worst_loss/total_stakes ratio)
+        from app.services.risk_scoring import compute_risk_score as _compute_risk_score
+        _risk = _compute_risk_score(
+            equity_curve=t.get('equity_curve', [0.0]),
+            total_predictions=num_predictions,
+            largest_loss=worst_loss,
+            average_win=t.get('average_win', 0.0),
+            winning_trade_pnls=t.get('winning_trade_pnls', []),
+            all_trade_pnls=t.get('all_trade_pnls', []),
+        )
+        t['risk_components'] = {
+            'label': _risk.label,
+            'drawdown_score': _risk.drawdown_score,
+            'loss_severity_score': _risk.loss_severity_score,
+            'max_drawdown_units': _risk.max_drawdown_units,
+            'p90_drawdown_units': _risk.p90_drawdown_units,
+            'reference_scale': _risk.reference_scale,
+        }
+        # Convert to 0-1 where higher = more risky (pipeline convention)
+        t['score_risk'] = (1.0 - _risk.risk_score / 100.0) if _risk.risk_score is not None else 0.5
         risk_factor = 1.0 - t['score_risk']
 
         # 2. Bayesian Shrinkage (Metadata/Display)
@@ -1020,26 +1070,26 @@ def calculate_scores_and_rank_with_percentiles(
         # 3. Final Rating Calculation
         confidence_multiplier = calculate_confidence_score(num_predictions)
         t['confidence_score'] = confidence_multiplier
-        
+
         weighted_sum = (
-            config.weight_win_rate * t['score_win_rate'] + 
-            config.weight_roi * t['score_roi'] + 
-            config.weight_pnl * t['score_pnl'] + 
+            config.weight_win_rate * t['score_win_rate'] +
+            config.weight_roi * t['score_roi'] +
+            config.weight_pnl * t['score_pnl'] +
             config.weight_risk * risk_factor
         )
-        
+
         final_score = 100.0 * confidence_multiplier * weighted_sum
-        
+
         # Bonuses
         polyrating_bonus = get_polyrating_bonus(total_trades, t['score_win_rate'])
         final_score *= (1.0 + polyrating_bonus)
-        
+
         stake_yield_bonus_pct = get_stake_yield_bonus_pct(num_predictions, roi_raw)
         final_score *= (1.0 + stake_yield_bonus_pct / 100.0)
-        
+
         t['final_score'] = clamp(final_score, 0, 99.9)
         t['risk_score'] = t['score_risk']
-        
+
         # Scale for UI Compatibility
         t['score_win_rate'] *= 100.0
         t['score_roi'] *= 100.0
