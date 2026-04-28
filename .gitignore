@@ -42,9 +42,6 @@ coverage.xml
 .pyre/
 .pytype/
 cython_debug/
-<<<<<<< HEAD
-=======
 temp_auto_push.bat
 temp_interactive_push.bat
 .gitignore
->>>>>>> e8f8c523423285ea65761516423d15931833c444
