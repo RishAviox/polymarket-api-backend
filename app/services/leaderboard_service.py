@@ -879,9 +879,6 @@ def calculate_scores_and_rank(
         }
         # Convert to 0-1 where higher = more risky (pipeline convention)
         t['score_risk'] = (1.0 - _risk.risk_score / 100.0) if _risk.risk_score is not None else 0.5
-        risk_factor = 1.0 - t['score_risk']
-
-        # 2. Bayesian Shrinkage (Metadata/Display)
         N_eff = float(total_trades)
         W = win_rate_stake
         t['W_shrunk'] = (W * N_eff + config.shrink_baseline_win_rate * config.shrink_kw) / (N_eff + config.shrink_kw)
