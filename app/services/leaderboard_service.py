@@ -871,6 +871,7 @@ def calculate_scores_and_rank(
         )
         t['risk_components'] = {
             'label': _risk.label,
+            'risk_score': _risk.risk_score,
             'drawdown_score': _risk.drawdown_score,
             'loss_severity_score': _risk.loss_severity_score,
             'max_drawdown_units': _risk.max_drawdown_units,
@@ -1044,6 +1045,7 @@ def calculate_scores_and_rank_with_percentiles(
         )
         t['risk_components'] = {
             'label': _risk.label,
+            'risk_score': _risk.risk_score,
             'drawdown_score': _risk.drawdown_score,
             'loss_severity_score': _risk.loss_severity_score,
             'max_drawdown_units': _risk.max_drawdown_units,
