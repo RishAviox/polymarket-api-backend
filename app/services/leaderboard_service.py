@@ -878,6 +878,16 @@ def calculate_scores_and_rank(
             'p90_drawdown_units': _risk.p90_drawdown_units,
             'reference_scale': _risk.reference_scale,
         }
+        # Log risk score breakdown for review
+        _wallet = t.get('wallet_address', 'unknown')[:10]
+        print(f"[RISK] {_wallet}.. | predictions={num_predictions} | "
+              f"ref_scale=${_risk.reference_scale or 0:,.2f} | "
+              f"max_dd=${_risk.max_drawdown_units:,.2f} | "
+              f"p90_dd=${_risk.p90_drawdown_units or 0:,.2f} | "
+              f"worst_loss=${abs(worst_loss):,.2f} | "
+              f"dd_score={_risk.drawdown_score} | "
+              f"loss_sev={_risk.loss_severity_score} | "
+              f"risk_score={_risk.risk_score}/100 -> \"{_risk.label}\"")
         # Convert to 0-1 where higher = more risky (pipeline convention)
         t['score_risk'] = (1.0 - _risk.risk_score / 100.0) if _risk.risk_score is not None else 0.5
         N_eff = float(total_trades)
@@ -1052,6 +1062,16 @@ def calculate_scores_and_rank_with_percentiles(
             'p90_drawdown_units': _risk.p90_drawdown_units,
             'reference_scale': _risk.reference_scale,
         }
+        # Log risk score breakdown for review
+        _wallet = t.get('wallet_address', 'unknown')[:10]
+        print(f"[RISK] {_wallet}.. | predictions={num_predictions} | "
+              f"ref_scale=${_risk.reference_scale or 0:,.2f} | "
+              f"max_dd=${_risk.max_drawdown_units:,.2f} | "
+              f"p90_dd=${_risk.p90_drawdown_units or 0:,.2f} | "
+              f"worst_loss=${abs(worst_loss):,.2f} | "
+              f"dd_score={_risk.drawdown_score} | "
+              f"loss_sev={_risk.loss_severity_score} | "
+              f"risk_score={_risk.risk_score}/100 -> \"{_risk.label}\"")
         # Convert to 0-1 where higher = more risky (pipeline convention)
         t['score_risk'] = (1.0 - _risk.risk_score / 100.0) if _risk.risk_score is not None else 0.5
         risk_factor = 1.0 - t['score_risk']
