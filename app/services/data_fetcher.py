@@ -1590,10 +1590,19 @@ async def fetch_biggest_winners_of_month(limit: int = 10) -> List[Dict]:
     Fetch the list of biggest winners of the month from Polymarket Data API leaderboard.
     Returns top N traders by PnL for timePeriod=month (default 10).
     """
+    return await fetch_biggest_winners_by_period("month", limit)
+
+
+async def fetch_biggest_winners_by_period(time_period: str = "month", limit: int = 10) -> List[Dict]:
+    """
+    Fetch the list of biggest winners from Polymarket Data API leaderboard for any time period.
+    Returns top N traders by PnL.
+    time_period: day, week, month, all
+    """
     try:
         url = "https://data-api.polymarket.com/v1/leaderboard"
         params = {
-            "timePeriod": "month",
+            "timePeriod": time_period,
             "orderBy": "PNL",
             "limit": min(limit, 100),
             "offset": 0,
@@ -1606,7 +1615,7 @@ async def fetch_biggest_winners_of_month(limit: int = 10) -> List[Dict]:
             return [_leaderboard_item_to_winner(item) for item in data]
         return []
     except Exception as e:
-        print(f"Error fetching biggest winners of month from Polymarket API: {str(e)}")
+        print(f"Error fetching biggest winners ({time_period}) from Polymarket API: {str(e)}")
         return []
 
 

@@ -336,25 +336,29 @@ def transform_polymarket_api_entry(entry: Dict, entry_type: str = "leaderboard")
         Transformed entry matching LeaderboardEntry schema
     """
     if entry_type == "biggest_winners":
-        # Biggest winners format
+        # Biggest winners format — raw API has: winRank, proxyWallet, userName,
+        # eventSlug, eventTitle, initialValue, finalValue, pnl, profileImage
+        pnl = float(entry.get("pnl", 0.0))
+        initial_value = float(entry.get("initialValue", 0.0))
+        roi = (pnl / initial_value * 100) if initial_value > 0 else 0.0
         return {
             "rank": int(entry.get("winRank", 0)),
             "wallet_address": entry.get("proxyWallet", ""),
             "name": entry.get("userName", ""),
             "pseudonym": entry.get("xUsername", ""),
             "profile_image": entry.get("profileImage", ""),
-            "total_pnl": float(entry.get("pnl", 0.0)),
-            "roi": 0.0,  # Not available in biggest winners
-            "win_rate": 0.0,  # Not available in biggest winners
-            "total_trades": 0,  # Not available in biggest winners
+            "total_pnl": pnl,
+            "roi": roi,
+            "win_rate": 0.0,  # Not available from biggest-winners API
+            "total_trades": 0,
             "total_trades_with_pnl": 0,
             "winning_trades": 0,
-            "total_stakes": 0.0,
+            "total_stakes": initial_value,
             "score_win_rate": 0.0,
             "score_roi": 0.0,
             "score_pnl": 0.0,
             "score_risk": 0.0,
-            "final_score": 0.0,
+            "final_score": 0.0,  # Not available from biggest-winners API
             "W_shrunk": None,
             "roi_shrunk": None,
             "pnl_shrunk": None,

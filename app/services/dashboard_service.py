@@ -796,6 +796,10 @@ def _merge_by_id(
 _BIGGEST_WINNERS_CACHE: Dict[str, Any] = {}
 _BIGGEST_WINNERS_CACHE_TTL = 12 * 3600  # 12 hours when populated by scheduler or file
 
+# Per-period cache for biggest winners with scoring (day, week, all)
+_WINNERS_PERIOD_CACHE: Dict[str, Dict[str, Any]] = {}  # { "day": {"ts": ..., "data": [...]}, ... }
+_WINNERS_PERIOD_CACHE_TTL = 3600  # 1 hour for non-monthly periods
+
 async def fetch_biggest_winners_month_with_scoring(limit: int = 20, force_refresh: bool = False) -> List[Dict]:
     """
     Fetch top N biggest winners of the month from Polymarket API, then enrich each
@@ -896,6 +900,152 @@ async def fetch_biggest_winners_month_with_scoring(limit: int = 20, force_refres
     _BIGGEST_WINNERS_CACHE["ts"] = now
     _BIGGEST_WINNERS_CACHE["data"] = enriched
     return enriched
+
+
+_WINNERS_ENRICHING: Dict[str, bool] = {}  # Track in-progress enrichment per period
+
+
+async def _enrich_winners_background(time_period: str, limit: int = 20) -> None:
+    """Background task: fetch winners and enrich with scoring, then cache."""
+    import time as _time
+    import asyncio
+
+    if _WINNERS_ENRICHING.get(time_period):
+        return  # Already enriching this period
+    _WINNERS_ENRICHING[time_period] = True
+
+    try:
+        from app.services.data_fetcher import fetch_biggest_winners_by_period
+
+        winners = await fetch_biggest_winners_by_period(time_period=time_period, limit=limit)
+        if not winners:
+            return
+
+        # First: cache unenriched data immediately so next request has PnL at least
+        unenriched = []
+        for i, w in enumerate(winners):
+            unenriched.append({
+                "user": w.get("user") or "",
+                "userName": w.get("userName"),
+                "xUsername": w.get("xUsername"),
+                "profileImage": w.get("profileImage"),
+                "pnl": float(w.get("pnl", 0.0)),
+                "all_time_pnl": None,
+                "vol": float(w.get("vol", 0.0)),
+                "rank": w.get("rank") or (i + 1),
+                "final_score": None, "finalScore": None,
+                "win_rate": None, "stake_yield": None,
+            })
+        # Only set unenriched if cache is completely empty (don't overwrite enriched data)
+        if not _WINNERS_PERIOD_CACHE.get(time_period, {}).get("data"):
+            _WINNERS_PERIOD_CACHE[time_period] = {"ts": _time.time(), "data": unenriched, "enriched": False}
+
+        # Now enrich with scoring (slow part)
+        semaphore = asyncio.Semaphore(5)
+        RATE_LIMIT_DELAY = 1.0
+
+        async def scoring_for_wallet(wallet: str, index: int) -> Dict[str, Any]:
+            await asyncio.sleep(index * RATE_LIMIT_DELAY)
+            async with semaphore:
+                try:
+                    data = await asyncio.wait_for(
+                        get_profile_stat_data(wallet, force_refresh=False, skip_trades=True),
+                        timeout=60.0,
+                    )
+                    metrics = data.get("scoring_metrics") or {}
+                    profile = data.get("profile") or {}
+                    return {
+                        "final_score": metrics.get("final_score"),
+                        "win_rate": metrics.get("win_rate"),
+                        "roi": metrics.get("roi"),
+                        "profileImage": profile.get("profileImage"),
+                        "all_time_pnl": metrics.get("total_pnl"),
+                    }
+                except Exception:
+                    return {}
+
+        tasks = [scoring_for_wallet(w.get("user") or "", i) for i, w in enumerate(winners)]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+
+        enriched: List[Dict] = []
+        for i, w in enumerate(winners):
+            sc = results[i] if not isinstance(results[i], BaseException) else {}
+            if isinstance(results[i], BaseException):
+                sc = {}
+            enriched.append({
+                "user": w.get("user") or "",
+                "userName": w.get("userName"),
+                "xUsername": w.get("xUsername"),
+                "profileImage": sc.get("profileImage") or w.get("profileImage"),
+                "pnl": float(w.get("pnl", 0.0)),
+                "all_time_pnl": sc.get("all_time_pnl"),
+                "vol": float(w.get("vol", 0.0)),
+                "rank": w.get("rank") or (i + 1),
+                "final_score": sc.get("final_score"),
+                "finalScore": sc.get("final_score"),
+                "win_rate": sc.get("win_rate"),
+                "stake_yield": sc.get("roi"),
+            })
+
+        _WINNERS_PERIOD_CACHE[time_period] = {"ts": _time.time(), "data": enriched, "enriched": True}
+        print(f"[WINNERS] Enriched {len(enriched)} winners for period={time_period}")
+    except Exception as e:
+        print(f"[WINNERS] Enrichment failed for period={time_period}: {e}")
+    finally:
+        _WINNERS_ENRICHING[time_period] = False
+
+
+async def fetch_biggest_winners_with_scoring(time_period: str = "month", limit: int = 20, force_refresh: bool = False) -> List[Dict]:
+    """
+    Fetch top N biggest winners for ANY time period, enriched with scoring.
+    Returns cached data instantly. Triggers background enrichment if cache is stale/empty.
+    """
+    import time as _time
+    import asyncio
+
+    # Month: use existing function (backed by scheduler + file cache)
+    if time_period == "month":
+        return await fetch_biggest_winners_month_with_scoring(limit=limit, force_refresh=force_refresh)
+
+    now = _time.time()
+    cached = _WINNERS_PERIOD_CACHE.get(time_period, {})
+    cache_age = now - cached.get("ts", 0) if cached else float("inf")
+    has_data = bool(cached.get("data"))
+
+    # If cache is fresh, return it
+    if has_data and cache_age < _WINNERS_PERIOD_CACHE_TTL and not force_refresh:
+        return cached["data"][:limit]
+
+    # If cache is stale or empty, trigger background enrichment
+    if not _WINNERS_ENRICHING.get(time_period):
+        asyncio.create_task(_enrich_winners_background(time_period, limit))
+
+    # Return whatever we have (may be stale, unenriched, or empty)
+    if has_data:
+        return cached["data"][:limit]
+
+    # No cache at all — do a quick unenriched fetch so we return something fast
+    from app.services.data_fetcher import fetch_biggest_winners_by_period
+    winners = await fetch_biggest_winners_by_period(time_period=time_period, limit=limit)
+    result = []
+    for i, w in enumerate(winners):
+        vol = float(w.get("vol", 0.0))
+        pnl = float(w.get("pnl", 0.0))
+        result.append({
+            "user": w.get("user") or "",
+            "userName": w.get("userName"),
+            "xUsername": w.get("xUsername"),
+            "profileImage": w.get("profileImage"),
+            "pnl": pnl,
+            "all_time_pnl": None,
+            "vol": vol,
+            "rank": w.get("rank") or (i + 1),
+            "final_score": None, "finalScore": None,
+            "win_rate": None,
+            "stake_yield": (pnl / vol * 100) if vol > 0 else None,
+        })
+    _WINNERS_PERIOD_CACHE[time_period] = {"ts": now, "data": result, "enriched": False}
+    return result
 
 
 async def get_global_dashboard_stats(session: AsyncSession, period: str = "all") -> Dict[str, Any]:

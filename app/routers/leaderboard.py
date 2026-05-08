@@ -555,24 +555,36 @@ async def get_live_biggest_winners(
     )
 ):
     """
-    Get biggest winners data directly from Polymarket API.
-    
-    Returns the biggest individual wins from Polymarket's live API.
+    Get biggest winners enriched with scoring (win rate, final rating, stake yield).
+    Uses per-period cache (1h for day/week/all, 12h for month).
+    First request per period may be slower while enrichment runs.
     """
     try:
-        # Fetch from Polymarket API
-        api_data = await fetch_polymarket_biggest_winners(
+        from app.services.dashboard_service import fetch_biggest_winners_with_scoring
+        enriched = await fetch_biggest_winners_with_scoring(
             time_period=time_period,
             limit=limit,
-            offset=offset,
-            category="overall"
+            force_refresh=False,
         )
-        
-        # Transform API entries to LeaderboardEntry format
-        entries_data = [transform_polymarket_api_entry(entry, "biggest_winners") for entry in api_data]
-        
-        entries = [LeaderboardEntry(**e) for e in entries_data]
-        
+
+        entries = []
+        for e in enriched:
+            entries.append(LeaderboardEntry(
+                rank=e.get("rank", 0),
+                wallet_address=e.get("user", ""),
+                name=e.get("userName"),
+                pseudonym=e.get("xUsername"),
+                profile_image=e.get("profileImage"),
+                total_pnl=float(e.get("pnl", 0.0)),
+                roi=float(e.get("stake_yield") or 0.0),
+                win_rate=float(e.get("win_rate") or 0.0),
+                final_score=float(e.get("final_score") or 0.0),
+                total_trades=0,
+                total_trades_with_pnl=0,
+                winning_trades=0,
+                total_stakes=float(e.get("vol", 0.0)),
+            ))
+
         return LeaderboardResponse(
             period=time_period,
             metric="biggest_winners",
