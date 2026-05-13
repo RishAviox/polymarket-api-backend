@@ -875,6 +875,9 @@ def calculate_scores_and_rank(
             'drawdown_score': _risk.drawdown_score,
             'loss_severity_score': _risk.loss_severity_score,
             'max_drawdown_units': _risk.max_drawdown_units,
+            'max_drawdown_pct': _risk.max_drawdown_pct,
+            'second_max_drawdown_units': _risk.second_max_drawdown_units,
+            'second_max_drawdown_pct': _risk.second_max_drawdown_pct,
             'p90_drawdown_units': _risk.p90_drawdown_units,
             'reference_scale': _risk.reference_scale,
         }
@@ -1059,6 +1062,9 @@ def calculate_scores_and_rank_with_percentiles(
             'drawdown_score': _risk.drawdown_score,
             'loss_severity_score': _risk.loss_severity_score,
             'max_drawdown_units': _risk.max_drawdown_units,
+            'max_drawdown_pct': _risk.max_drawdown_pct,
+            'second_max_drawdown_units': _risk.second_max_drawdown_units,
+            'second_max_drawdown_pct': _risk.second_max_drawdown_pct,
             'p90_drawdown_units': _risk.p90_drawdown_units,
             'reference_scale': _risk.reference_scale,
         }

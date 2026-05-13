@@ -292,6 +292,26 @@ async def add_user_mapping(
         raise HTTPException(status_code=500, detail=f"Failed to add user: {str(e)}")
 
 
+@router.get("/odds-profile/{wallet_address}", response_model=Dict[str, Any])
+async def get_odds_profile(wallet_address: str):
+    """
+    Get odds profile analysis for a wallet — bucket-based entry odds breakdown.
+    Shows how a trader distributes trades across probability ranges.
+    """
+    if not wallet_address.startswith("0x") or len(wallet_address) != 42:
+        raise HTTPException(status_code=400, detail="Invalid wallet address")
+    try:
+        from app.services.data_fetcher import fetch_closed_positions
+        from app.services.odds_profile import calculate_odds_profile
+
+        closed_positions = await fetch_closed_positions(wallet_address, limit=None)
+        result = calculate_odds_profile(closed_positions)
+        return result
+    except Exception as e:
+        print(f"Error computing odds profile: {e}")
+        return {"buckets": [], "tags": [], "total_trades": 0, "total_stake": 0, "total_pnl": 0}
+
+
 @router.get("/market-distribution/{wallet_address}", response_model=Dict[str, Any])
 async def get_market_distribution(
     wallet_address: str
