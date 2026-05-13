@@ -31,6 +31,9 @@ class RiskScoreComponents:
     drawdown_score: Optional[float]       # 0-100 (dd_rolling only)
     loss_severity_score: Optional[float]  # 0-100 (set to 0, kept for display)
     max_drawdown_units: float
+    max_drawdown_pct: Optional[float]     # max drawdown as % of peak
+    second_max_drawdown_units: Optional[float]  # 2nd worst drawdown
+    second_max_drawdown_pct: Optional[float]    # 2nd worst as % of peak
     p90_drawdown_units: Optional[float]   # now actually p70
     max_drawdown_normalized: Optional[float]
     p90_drawdown_normalized: Optional[float]  # now actually p70
@@ -173,6 +176,64 @@ def _compute_max_drawdown_units(equity_curve: List[float]) -> float:
         if drop > max_drop:
             max_drop = drop
     return max_drop
+
+
+def _compute_top_drawdowns(equity_curve: List[float], n: int = 2) -> List[dict]:
+    """
+    Find top N distinct drawdown events from equity curve.
+    Each drawdown is {units, peak_value, trough_value, peak_idx, trough_idx, pct}.
+    """
+    if len(equity_curve) < 2:
+        return []
+
+    # Find all drawdown events (peak → trough → recovery)
+    events = []
+    peak = equity_curve[0]
+    peak_idx = 0
+    trough = peak
+    trough_idx = 0
+    in_drawdown = False
+
+    for i, value in enumerate(equity_curve):
+        if value > peak:
+            # New peak — if we were in a drawdown, record it
+            if in_drawdown and (peak - trough) > 0:
+                drop = peak - trough
+                pct = (drop / peak * 100) if peak > 0 else 0.0
+                events.append({
+                    "units": drop,
+                    "peak_value": peak,
+                    "trough_value": trough,
+                    "peak_idx": peak_idx,
+                    "trough_idx": trough_idx,
+                    "pct": pct,
+                })
+            peak = value
+            peak_idx = i
+            trough = value
+            trough_idx = i
+            in_drawdown = False
+        elif value < trough:
+            trough = value
+            trough_idx = i
+            in_drawdown = True
+
+    # Capture final drawdown if still in one
+    if in_drawdown and (peak - trough) > 0:
+        drop = peak - trough
+        pct = (drop / peak * 100) if peak > 0 else 0.0
+        events.append({
+            "units": drop,
+            "peak_value": peak,
+            "trough_value": trough,
+            "peak_idx": peak_idx,
+            "trough_idx": trough_idx,
+            "pct": pct,
+        })
+
+    # Sort by size descending
+    events.sort(key=lambda e: e["units"], reverse=True)
+    return events[:n]
 
 
 def _compute_rolling_drawdown_units(equity_curve: List[float], window_size: int) -> List[float]:
@@ -378,14 +439,22 @@ def compute_risk_score(
     def _r4(v: Optional[float]) -> Optional[float]:
         return round(v, 4) if v is not None else None
 
+    # Top 2 drawdowns for display
+    top_dds = _compute_top_drawdowns(equity_curve, n=2)
+    dd1 = top_dds[0] if len(top_dds) > 0 else None
+    dd2 = top_dds[1] if len(top_dds) > 1 else None
+
     return RiskScoreComponents(
         risk_score=risk_score,
         drawdown_score=round(drawdown_score, 1) if drawdown_score is not None else None,
         loss_severity_score=round(loss_severity_score, 1) if loss_severity_score is not None else None,
-        max_drawdown_units=round(dd["max_drawdown_units"], 4),
-        p90_drawdown_units=_r4(dd.get("p70_drawdown_units")),  # field name kept for API compat
+        max_drawdown_units=round(dd1["units"], 4) if dd1 else round(dd["max_drawdown_units"], 4),
+        max_drawdown_pct=round(dd1["pct"], 2) if dd1 else None,
+        second_max_drawdown_units=round(dd2["units"], 4) if dd2 else None,
+        second_max_drawdown_pct=round(dd2["pct"], 2) if dd2 else None,
+        p90_drawdown_units=_r4(dd.get("p70_drawdown_units")),
         max_drawdown_normalized=_r4(dd.get("max_drawdown_normalized")),
-        p90_drawdown_normalized=_r4(dd.get("p70_drawdown_normalized")),  # field name kept for API compat
+        p90_drawdown_normalized=_r4(dd.get("p70_drawdown_normalized")),
         largest_loss=largest_loss,
         reference_scale=_r4(reference_scale),
         total_predictions=total_predictions,
