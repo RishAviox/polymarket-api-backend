@@ -338,11 +338,10 @@ async def get_market_count_fast():
     Get total market count, total events, and active (live) count.
     """
     try:
-        from app.services.data_fetcher import fetch_total_markets_count, fetch_active_events_count
+        from app.services.data_fetcher import fetch_total_markets_count
         from datetime import datetime
 
-        # One lightweight call so Active Markets (Live) shows exact value
-        active = await fetch_active_events_count()
+        active = await fetch_total_markets_count(include_resolved=False)
         total = await fetch_total_markets_count(include_resolved=True)
         return {
             "success": True,
