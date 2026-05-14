@@ -62,7 +62,8 @@ def _get_entry_odds(position: Dict[str, Any]) -> Optional[float]:
     Polymarket avg_price / avgPrice is the entry probability (0.0–1.0).
     Convert to cents (0–100).
     """
-    price = position.get("avgPrice") or position.get("avg_price") or position.get("price")
+    price = position.get("avgPrice") or position.get(
+        "avg_price") or position.get("price")
     if price is None:
         return None
     price = float(price)
@@ -121,10 +122,12 @@ def calculate_odds_profile(
             continue
 
         # Extract stake and PnL
-        bought = float(pos.get("totalBought") or pos.get("total_bought") or pos.get("size") or 0)
+        bought = float(pos.get("totalBought") or pos.get(
+            "total_bought") or pos.get("size") or 0)
         avg_price = float(pos.get("avgPrice") or pos.get("avg_price") or 0)
         stake = bought * avg_price if avg_price <= 1.0 else bought
-        pnl = float(pos.get("realizedPnl") or pos.get("realized_pnl") or pos.get("pnl") or 0)
+        pnl = float(pos.get("realizedPnl") or pos.get(
+            "realized_pnl") or pos.get("pnl") or 0)
 
         if not math.isfinite(stake) or not math.isfinite(pnl):
             continue
@@ -175,8 +178,11 @@ def calculate_odds_profile(
         "buckets": buckets,
         "tags": tags,
         "total_trades": total_trades,
+        << << << < HEAD
         "total_positions": len(closed_positions),
         "skipped_no_odds": skipped_no_odds,
+        == == == =
+        >>>>>> > 2e2399ddeab485e411e81db5f8fc03ec699498b2
         "total_stake": round(total_stake, 2),
         "total_pnl": round(total_pnl, 2),
     }
