@@ -108,10 +108,12 @@ def calculate_odds_profile(
     total_trades = 0
     total_stake = 0.0
     total_pnl = 0.0
+    skipped_no_odds = 0
 
     for pos in closed_positions:
         entry_odds = _get_entry_odds(pos)
         if entry_odds is None:
+            skipped_no_odds += 1
             continue
 
         bucket_name = _get_bucket(entry_odds)
@@ -173,6 +175,8 @@ def calculate_odds_profile(
         "buckets": buckets,
         "tags": tags,
         "total_trades": total_trades,
+        "total_positions": len(closed_positions),
+        "skipped_no_odds": skipped_no_odds,
         "total_stake": round(total_stake, 2),
         "total_pnl": round(total_pnl, 2),
     }
