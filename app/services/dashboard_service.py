@@ -899,6 +899,16 @@ async def fetch_biggest_winners_month_with_scoring(limit: int = 20, force_refres
         })
     _BIGGEST_WINNERS_CACHE["ts"] = now
     _BIGGEST_WINNERS_CACHE["data"] = enriched
+
+    # Save monthly to DB
+    try:
+        from app.services.biggest_winners_db import save_winners_to_db
+        import asyncio
+        await save_winners_to_db("month", enriched)
+        print(f"[WINNERS] Saved {len(enriched)} monthly winners to DB")
+    except Exception as db_err:
+        print(f"[WINNERS] Monthly DB save failed: {db_err}")
+
     return enriched
 
 
@@ -930,7 +940,7 @@ async def _enrich_winners_background(time_period: str, limit: int = 20) -> None:
                 "xUsername": w.get("xUsername"),
                 "profileImage": w.get("profileImage"),
                 "pnl": float(w.get("pnl", 0.0)),
-                "all_time_pnl": None,
+                "all_time_pnl": float(w.get("pnl", 0.0)) if time_period == "all" else None,
                 "vol": float(w.get("vol", 0.0)),
                 "rank": w.get("rank") or (i + 1),
                 "final_score": None, "finalScore": None,
@@ -972,13 +982,19 @@ async def _enrich_winners_background(time_period: str, limit: int = 20) -> None:
             sc = results[i] if not isinstance(results[i], BaseException) else {}
             if isinstance(results[i], BaseException):
                 sc = {}
+            period_pnl = float(w.get("pnl", 0.0))
+            # all_time_pnl: from enrichment, or from Step 1 quick fetch, or period PnL as fallback
+            at_pnl = sc.get("all_time_pnl") or unenriched[i].get("all_time_pnl")
+            # For "all" period, the period PnL IS all-time PnL
+            if at_pnl is None and time_period == "all":
+                at_pnl = period_pnl
             enriched.append({
                 "user": w.get("user") or "",
                 "userName": w.get("userName"),
                 "xUsername": w.get("xUsername"),
                 "profileImage": sc.get("profileImage") or w.get("profileImage"),
-                "pnl": float(w.get("pnl", 0.0)),
-                "all_time_pnl": sc.get("all_time_pnl"),
+                "pnl": period_pnl,
+                "all_time_pnl": at_pnl,
                 "vol": float(w.get("vol", 0.0)),
                 "rank": w.get("rank") or (i + 1),
                 "final_score": sc.get("final_score"),
@@ -989,6 +1005,14 @@ async def _enrich_winners_background(time_period: str, limit: int = 20) -> None:
 
         _WINNERS_PERIOD_CACHE[time_period] = {"ts": _time.time(), "data": enriched, "enriched": True}
         print(f"[WINNERS] Enriched {len(enriched)} winners for period={time_period}")
+
+        # Save to DB for instant reads on next request
+        try:
+            from app.services.biggest_winners_db import save_winners_to_db
+            saved = await save_winners_to_db(time_period, enriched)
+            print(f"[WINNERS] Saved {saved} to DB for period={time_period}")
+        except Exception as db_err:
+            print(f"[WINNERS] DB save failed for period={time_period}: {db_err}")
     except Exception as e:
         print(f"[WINNERS] Enrichment failed for period={time_period}: {e}")
     finally:
@@ -1037,7 +1061,7 @@ async def fetch_biggest_winners_with_scoring(time_period: str = "month", limit: 
             "xUsername": w.get("xUsername"),
             "profileImage": w.get("profileImage"),
             "pnl": pnl,
-            "all_time_pnl": None,
+            "all_time_pnl": pnl if time_period == "all" else None,
             "vol": vol,
             "rank": w.get("rank") or (i + 1),
             "final_score": None, "finalScore": None,
@@ -1211,7 +1235,7 @@ async def get_global_dashboard_stats(session: AsyncSession, period: str = "all")
         biggest_winners_month: List[Dict] = []
         try:
             from app.services.biggest_winners_scheduler import get_stored_biggest_winners
-            biggest_winners_month = get_stored_biggest_winners(limit=20)
+            biggest_winners_month = get_stored_biggest_winners(limit=100)
             if not biggest_winners_month and _BIGGEST_WINNERS_CACHE.get("data"):
                 biggest_winners_month = (_BIGGEST_WINNERS_CACHE["data"] or [])[:20]
         except Exception:

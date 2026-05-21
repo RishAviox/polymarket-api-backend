@@ -1596,24 +1596,33 @@ async def fetch_biggest_winners_of_month(limit: int = 10) -> List[Dict]:
 async def fetch_biggest_winners_by_period(time_period: str = "month", limit: int = 10) -> List[Dict]:
     """
     Fetch the list of biggest winners from Polymarket Data API leaderboard for any time period.
-    Returns top N traders by PnL.
+    Returns top N traders by PnL. Paginates since API caps at 50 per page.
     time_period: day, week, month, all
     """
     try:
         url = "https://data-api.polymarket.com/v1/leaderboard"
-        params = {
-            "timePeriod": time_period,
-            "orderBy": "PNL",
-            "limit": min(limit, 100),
-            "offset": 0,
-            "category": "overall",
-        }
-        response = await async_client.get(url, params=params)
-        response.raise_for_status()
-        data = response.json()
-        if isinstance(data, list):
-            return [_leaderboard_item_to_winner(item) for item in data]
-        return []
+        all_winners = []
+        PAGE_SIZE = 50  # Polymarket API caps at 50 per page
+        offset = 0
+        while len(all_winners) < limit:
+            params = {
+                "timePeriod": time_period,
+                "orderBy": "PNL",
+                "limit": PAGE_SIZE,
+                "offset": offset,
+                "category": "overall",
+            }
+            response = await async_client.get(url, params=params)
+            if response.status_code >= 400:
+                break
+            data = response.json()
+            if not isinstance(data, list) or len(data) == 0:
+                break
+            all_winners.extend([_leaderboard_item_to_winner(item) for item in data])
+            if len(data) < PAGE_SIZE:
+                break  # No more pages
+            offset += PAGE_SIZE
+        return all_winners[:limit]
     except Exception as e:
         print(f"Error fetching biggest winners ({time_period}) from Polymarket API: {str(e)}")
         return []

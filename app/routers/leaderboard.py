@@ -560,29 +560,68 @@ async def get_live_biggest_winners(
     First request per period may be slower while enrichment runs.
     """
     try:
-        from app.services.dashboard_service import fetch_biggest_winners_with_scoring
-        enriched = await fetch_biggest_winners_with_scoring(
-            time_period=time_period,
-            limit=limit,
-            force_refresh=False,
-        )
+        # 1. Try DB first (instant)
+        from app.services.biggest_winners_db import get_winners_from_db
+        db_winners = await get_winners_from_db(time_period, limit)
+        if db_winners:
+            entries = []
+            for e in db_winners:
+                at_pnl = e.get("all_time_pnl")
+                entries.append(LeaderboardEntry(
+                    rank=e.get("rank", 0),
+                    wallet_address=e.get("user", ""),
+                    name=e.get("userName"),
+                    pseudonym=e.get("xUsername"),
+                    profile_image=e.get("profileImage"),
+                    total_pnl=float(e.get("pnl", 0.0)),
+                    all_time_pnl=float(at_pnl) if at_pnl is not None else None,
+                    roi=float(e.get("stake_yield") or 0.0),
+                    win_rate=float(e.get("win_rate") or 0.0),
+                    final_score=float(e.get("final_score") or 0.0),
+                    total_trades=0,
+                    total_trades_with_pnl=0,
+                    winning_trades=0,
+                    total_stakes=float(e.get("vol", 0.0)),
+                ))
+            return LeaderboardResponse(
+                period=time_period,
+                metric="biggest_winners",
+                count=len(entries),
+                entries=entries
+            )
 
+        # 2. No DB data — fetch unenriched list fast, trigger background enrichment
+        import asyncio
+        from app.services.data_fetcher import fetch_biggest_winners_by_period
+        from app.services.dashboard_service import _enrich_winners_background, _WINNERS_ENRICHING
+
+        # Quick fetch from Polymarket API (2-3s)
+        winners = await fetch_biggest_winners_by_period(time_period=time_period, limit=limit)
+
+        # Trigger background enrichment (saves to DB when done)
+        if not _WINNERS_ENRICHING.get(time_period):
+            asyncio.create_task(_enrich_winners_background(time_period, limit))
+
+        # Return unenriched data immediately
         entries = []
-        for e in enriched:
+        for i, w in enumerate(winners):
+            pnl = float(w.get("pnl", 0.0))
+            vol = float(w.get("vol", 0.0))
             entries.append(LeaderboardEntry(
-                rank=e.get("rank", 0),
-                wallet_address=e.get("user", ""),
-                name=e.get("userName"),
-                pseudonym=e.get("xUsername"),
-                profile_image=e.get("profileImage"),
-                total_pnl=float(e.get("pnl", 0.0)),
-                roi=float(e.get("stake_yield") or 0.0),
-                win_rate=float(e.get("win_rate") or 0.0),
-                final_score=float(e.get("final_score") or 0.0),
+                rank=w.get("rank") or (i + 1),
+                wallet_address=w.get("user", ""),
+                name=w.get("userName"),
+                pseudonym=w.get("xUsername"),
+                profile_image=w.get("profileImage"),
+                total_pnl=pnl,
+                all_time_pnl=pnl if time_period == "all" else None,
+                roi=(pnl / vol * 100) if vol > 0 else 0.0,
+                win_rate=0.0,
+                final_score=0.0,
                 total_trades=0,
                 total_trades_with_pnl=0,
                 winning_trades=0,
-                total_stakes=float(e.get("vol", 0.0)),
+                total_stakes=vol,
             ))
 
         return LeaderboardResponse(

@@ -52,9 +52,16 @@ class ActivityBroadcaster:
         self.is_running = True
         logger.info(f"🚀 Activity broadcaster started - Hybrid Mode (WS + Polling)")
         
-        # Start both the WebSocket bridge and the Polling loop
+        # Start polling loop (primary) and WS bridge (optional, may fail on some networks)
+        # WS bridge failures don't affect polling — polling is the reliable data source
+        async def safe_ws_bridge():
+            try:
+                await self.run_ws_bridge()
+            except Exception as e:
+                logger.warning(f"WS bridge stopped: {e}. Polling continues.")
+
         await asyncio.gather(
-            self.run_ws_bridge(),
+            safe_ws_bridge(),
             self.run_polling_loop()
         )
 

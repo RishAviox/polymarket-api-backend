@@ -19,7 +19,7 @@ class PolymarketActivityFetcher:
     """Fetches and filters activities from Polymarket."""
     
     def __init__(self):
-        # Use Polymarket APIs
+        # Use Polymarket APIs — hostname based (IP caused SSL SNI issues)
         self.gamma_url = "https://gamma-api.polymarket.com"
         self.data_url = "https://data-api.polymarket.com"
         self.min_amount_usd = 0  # Fetch ALL trades for a "live" feel
@@ -40,56 +40,51 @@ class PolymarketActivityFetcher:
                 if time_since.total_seconds() < 120:
                     return self.active_markets
             
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                logger.info("📊 Refreshing active market cache...")
-                response = await client.get(
-                    f"{self.gamma_url}/markets",
-                    params={
-                        "closed": "false",
-                        "active": "true",
-                        "limit": 1000,  # "More and More" - Double the scope to 1000 markets
-                        "order": "volume24hr", 
-                        "ascending": "false" 
-                    }
-                )
-                
-                if response.status_code == 200:
-                    markets_data = response.json()
-                    self.active_markets = []
-                    self.active_token_ids = [] # Store token IDs for WS subscription
-                    self.top_market_ids = []   # Store top 50 market IDs for direct polling
-                    
-                    for i, m in enumerate(markets_data):
-                        cid = m.get("conditionId")
-                        if cid:
-                            self.active_markets.append(cid)
-                            self.market_cache[cid] = m.get("question", m.get("title", "Unknown Market"))
-                            
-                            # Capture top 50 markets for "Fast Lane" polling
-                            if i < 50: 
-                                # Use ID if available, else ConditionID (API usually accepts market=id)
-                                m_id = m.get("id") or cid
-                                self.top_market_ids.append(m_id)
-                            
-                            # Extract Token IDs for WS Subscription
-                            # clobTokenIds is often a JSON string "[...]"
-                            raw_tokens = m.get("clobTokenIds", "[]")
-                            try:
-                                import json as pyjson
-                                if isinstance(raw_tokens, str):
-                                    tokens = pyjson.loads(raw_tokens)
-                                else:
-                                    tokens = raw_tokens
-                                    
-                                if isinstance(tokens, list):
-                                    self.active_token_ids.extend(tokens)
-                            except:
-                                pass
-                            
-                    self.markets_last_fetch = datetime.utcnow()
-                    logger.info(f"✅ Cached {len(self.market_cache)} market titles & {len(self.active_token_ids)} tokens")
-                else:
-                    logger.warning(f"Failed to fetch markets: {response.status_code}")
+            from app.services.data_fetcher import async_client as client
+            logger.info("📊 Refreshing active market cache...")
+            response = await client.get(
+                f"{self.gamma_url}/markets",
+                params={
+                    "closed": "false",
+                    "active": "true",
+                    "limit": 1000,
+                    "order": "volume24hr",
+                    "ascending": "false"
+                }
+            )
+
+            if response.status_code == 200:
+                markets_data = response.json()
+                self.active_markets = []
+                self.active_token_ids = []
+                self.top_market_ids = []
+
+                for i, m in enumerate(markets_data):
+                    cid = m.get("conditionId")
+                    if cid:
+                        self.active_markets.append(cid)
+                        self.market_cache[cid] = m.get("question", m.get("title", "Unknown Market"))
+
+                        if i < 50:
+                            m_id = m.get("id") or cid
+                            self.top_market_ids.append(m_id)
+
+                        raw_tokens = m.get("clobTokenIds", "[]")
+                        try:
+                            import json as pyjson
+                            if isinstance(raw_tokens, str):
+                                tokens = pyjson.loads(raw_tokens)
+                            else:
+                                tokens = raw_tokens
+                            if isinstance(tokens, list):
+                                self.active_token_ids.extend(tokens)
+                        except:
+                            pass
+
+                self.markets_last_fetch = datetime.utcnow()
+                logger.info(f"✅ Cached {len(self.market_cache)} market titles & {len(self.active_token_ids)} tokens")
+            else:
+                logger.warning(f"Failed to fetch markets: {response.status_code}")
                     
         except Exception as e:
             msg = str(e).strip() or f"{type(e).__name__}"
@@ -146,28 +141,28 @@ class PolymarketActivityFetcher:
             t = int(datetime.utcnow().timestamp() * 1000)
             trades_data: List[Dict] = []
 
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                # 1. Global trades first (single request)
-                data = await self._request_with_retry(
-                    client, f"{self.data_url}/trades", {"limit": limit, "_t": t}
-                )
-                if data and isinstance(data, list):
-                    trades_data.extend(data)
+            from app.services.data_fetcher import async_client as client
+            # 1. Global trades first (single request)
+            data = await self._request_with_retry(
+                client, f"{self.data_url}/trades", {"limit": limit, "_t": t}
+            )
+            if data and isinstance(data, list):
+                trades_data.extend(data)
 
-                # 2. Per-market requests: sequential with delay between each to avoid 429
-                for i, mid in enumerate(target_markets):
-                    if i > 0:
-                        await asyncio.sleep(TRADES_BATCH_DELAY)
-                    try:
-                        data = await self._request_with_retry(
-                            client,
-                            f"{self.data_url}/trades",
-                            {"market": mid, "limit": 10, "_t": t},
-                        )
-                        if data and isinstance(data, list):
-                            trades_data.extend(data)
-                    except Exception as e:
-                        logger.debug(f"Per-market fetch {mid}: {e}")
+            # 2. Per-market requests: sequential with delay between each to avoid 429
+            for i, mid in enumerate(target_markets):
+                if i > 0:
+                    await asyncio.sleep(TRADES_BATCH_DELAY)
+                try:
+                    data = await self._request_with_retry(
+                        client,
+                        f"{self.data_url}/trades",
+                        {"market": mid, "limit": 10, "_t": t},
+                    )
+                    if data and isinstance(data, list):
+                        trades_data.extend(data)
+                except Exception as e:
+                    logger.debug(f"Per-market fetch {mid}: {e}")
 
             self.last_fetch = datetime.utcnow()
 
