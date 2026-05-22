@@ -399,27 +399,39 @@ class TraderProfile(Base):
     )
 
 
+class PolymarketCategory(Base):
+    """Polymarket market categories (fetched from API)."""
+    __tablename__ = "polymarket_categories"
+
+    id = Column(Integer, primary_key=True)
+    label = Column(String(100), nullable=False)
+    slug = Column(String(100), nullable=False, unique=True, index=True)
+    active_events_count = Column(Integer, default=0)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
 class BiggestWinner(Base):
-    """Cached biggest winners per time period with scoring data."""
+    """Cached biggest winners per time period + category with scoring data."""
     __tablename__ = "biggest_winners"
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
     period = Column(String(10), nullable=False, index=True)  # day, week, month, all
+    category = Column(String(50), nullable=False, default="overall", index=True)  # overall, politics, sports, etc.
     rank = Column(Integer, nullable=False)
     wallet_address = Column(String(42), nullable=False, index=True)
     name = Column(String(255), nullable=True)
     pseudonym = Column(String(255), nullable=True)
     profile_image = Column(Text, nullable=True)
-    pnl = Column(Numeric(20, 8), nullable=True)  # Period PnL
+    pnl = Column(Numeric(20, 8), nullable=True)
     all_time_pnl = Column(Numeric(20, 8), nullable=True)
     volume = Column(Numeric(20, 8), nullable=True)
     win_rate = Column(Numeric(10, 4), nullable=True)
-    stake_yield = Column(Numeric(10, 4), nullable=True)  # ROI
+    stake_yield = Column(Numeric(10, 4), nullable=True)
     final_score = Column(Numeric(10, 4), nullable=True)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
     __table_args__ = (
-        UniqueConstraint('period', 'wallet_address', name='uq_biggest_winner_period_wallet'),
+        UniqueConstraint('period', 'category', 'wallet_address', name='uq_biggest_winner_period_cat_wallet'),
     )
 
 

@@ -915,19 +915,20 @@ async def fetch_biggest_winners_month_with_scoring(limit: int = 20, force_refres
 _WINNERS_ENRICHING: Dict[str, bool] = {}  # Track in-progress enrichment per period
 
 
-async def _enrich_winners_background(time_period: str, limit: int = 20) -> None:
+async def _enrich_winners_background(time_period: str, limit: int = 20, category: str = "overall") -> None:
     """Background task: fetch winners and enrich with scoring, then cache."""
     import time as _time
     import asyncio
 
-    if _WINNERS_ENRICHING.get(time_period):
-        return  # Already enriching this period
-    _WINNERS_ENRICHING[time_period] = True
+    cache_key = f"{time_period}_{category}"
+    if _WINNERS_ENRICHING.get(cache_key):
+        return  # Already enriching this period+category
+    _WINNERS_ENRICHING[cache_key] = True
 
     try:
         from app.services.data_fetcher import fetch_biggest_winners_by_period
 
-        winners = await fetch_biggest_winners_by_period(time_period=time_period, limit=limit)
+        winners = await fetch_biggest_winners_by_period(time_period=time_period, limit=limit, category=category)
         if not winners:
             return
 
@@ -947,35 +948,52 @@ async def _enrich_winners_background(time_period: str, limit: int = 20) -> None:
                 "win_rate": None, "stake_yield": None,
             })
         # Only set unenriched if cache is completely empty (don't overwrite enriched data)
-        if not _WINNERS_PERIOD_CACHE.get(time_period, {}).get("data"):
-            _WINNERS_PERIOD_CACHE[time_period] = {"ts": _time.time(), "data": unenriched, "enriched": False}
+        if not _WINNERS_PERIOD_CACHE.get(cache_key, {}).get("data"):
+            _WINNERS_PERIOD_CACHE[cache_key] = {"ts": _time.time(), "data": unenriched, "enriched": False}
 
-        # Now enrich with scoring (slow part)
-        semaphore = asyncio.Semaphore(5)
-        RATE_LIMIT_DELAY = 1.0
+        # For non-overall categories, skip heavy enrichment — just save unenriched to DB
+        if category != "overall":
+            try:
+                from app.services.biggest_winners_db import save_winners_to_db
+                saved = await save_winners_to_db(time_period, unenriched, category=category)
+                print(f"[WINNERS] Saved {saved} unenriched winners to DB for period={time_period} category={category}")
+            except Exception as db_err:
+                print(f"[WINNERS] DB save failed: {db_err}")
+            _WINNERS_ENRICHING[cache_key] = False
+            return
 
-        async def scoring_for_wallet(wallet: str, index: int) -> Dict[str, Any]:
-            await asyncio.sleep(index * RATE_LIMIT_DELAY)
-            async with semaphore:
-                try:
-                    data = await asyncio.wait_for(
-                        get_profile_stat_data(wallet, force_refresh=False, skip_trades=True),
-                        timeout=60.0,
-                    )
-                    metrics = data.get("scoring_metrics") or {}
-                    profile = data.get("profile") or {}
-                    return {
-                        "final_score": metrics.get("final_score"),
-                        "win_rate": metrics.get("win_rate"),
-                        "roi": metrics.get("roi"),
-                        "profileImage": profile.get("profileImage"),
-                        "all_time_pnl": metrics.get("total_pnl"),
-                    }
-                except Exception:
-                    return {}
+        # Full enrichment only for "overall" category
+        SCORING_BATCH = 5
 
-        tasks = [scoring_for_wallet(w.get("user") or "", i) for i, w in enumerate(winners)]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+        async def scoring_for_wallet(wallet: str) -> Dict[str, Any]:
+            try:
+                data = await asyncio.wait_for(
+                    get_profile_stat_data(wallet, force_refresh=False, skip_trades=True),
+                    timeout=45.0,
+                )
+                metrics = data.get("scoring_metrics") or {}
+                profile = data.get("profile") or {}
+                return {
+                    "final_score": metrics.get("final_score"),
+                    "win_rate": metrics.get("win_rate"),
+                    "roi": metrics.get("roi"),
+                    "profileImage": profile.get("profileImage"),
+                    "all_time_pnl": metrics.get("total_pnl"),
+                }
+            except Exception:
+                return {}
+
+        # Batch enrichment: 5 at a time with pause between batches
+        results = []
+        for batch_start in range(0, len(winners), SCORING_BATCH):
+            batch = winners[batch_start:batch_start + SCORING_BATCH]
+            batch_tasks = [scoring_for_wallet(w.get("user") or "") for w in batch]
+            batch_results = await asyncio.gather(*batch_tasks, return_exceptions=True)
+            results.extend(batch_results)
+            done = min(batch_start + SCORING_BATCH, len(winners))
+            print(f"[WINNERS] Enriched {done}/{len(winners)} for period={time_period}")
+            if batch_start + SCORING_BATCH < len(winners):
+                await asyncio.sleep(1.0)
 
         enriched: List[Dict] = []
         for i, w in enumerate(winners):
@@ -1003,20 +1021,20 @@ async def _enrich_winners_background(time_period: str, limit: int = 20) -> None:
                 "stake_yield": sc.get("roi"),
             })
 
-        _WINNERS_PERIOD_CACHE[time_period] = {"ts": _time.time(), "data": enriched, "enriched": True}
-        print(f"[WINNERS] Enriched {len(enriched)} winners for period={time_period}")
+        _WINNERS_PERIOD_CACHE[cache_key] = {"ts": _time.time(), "data": enriched, "enriched": True}
+        print(f"[WINNERS] Enriched {len(enriched)} winners for period={time_period} category={category}")
 
         # Save to DB for instant reads on next request
         try:
             from app.services.biggest_winners_db import save_winners_to_db
-            saved = await save_winners_to_db(time_period, enriched)
-            print(f"[WINNERS] Saved {saved} to DB for period={time_period}")
+            saved = await save_winners_to_db(time_period, enriched, category=category)
+            print(f"[WINNERS] Saved {saved} to DB for period={time_period} category={category}")
         except Exception as db_err:
-            print(f"[WINNERS] DB save failed for period={time_period}: {db_err}")
+            print(f"[WINNERS] DB save failed for period={time_period} category={category}: {db_err}")
     except Exception as e:
-        print(f"[WINNERS] Enrichment failed for period={time_period}: {e}")
+        print(f"[WINNERS] Enrichment failed for period={time_period} category={category}: {e}")
     finally:
-        _WINNERS_ENRICHING[time_period] = False
+        _WINNERS_ENRICHING[cache_key] = False
 
 
 async def fetch_biggest_winners_with_scoring(time_period: str = "month", limit: int = 20, force_refresh: bool = False) -> List[Dict]:

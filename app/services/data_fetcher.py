@@ -1593,16 +1593,17 @@ async def fetch_biggest_winners_of_month(limit: int = 10) -> List[Dict]:
     return await fetch_biggest_winners_by_period("month", limit)
 
 
-async def fetch_biggest_winners_by_period(time_period: str = "month", limit: int = 10) -> List[Dict]:
+async def fetch_biggest_winners_by_period(time_period: str = "month", limit: int = 10, category: str = "overall") -> List[Dict]:
     """
-    Fetch the list of biggest winners from Polymarket Data API leaderboard for any time period.
+    Fetch the list of biggest winners from Polymarket Data API leaderboard for any time period + category.
     Returns top N traders by PnL. Paginates since API caps at 50 per page.
     time_period: day, week, month, all
+    category: overall, politics, sports, crypto, etc.
     """
     try:
         url = "https://data-api.polymarket.com/v1/leaderboard"
         all_winners = []
-        PAGE_SIZE = 50  # Polymarket API caps at 50 per page
+        PAGE_SIZE = 50
         offset = 0
         while len(all_winners) < limit:
             params = {
@@ -1610,7 +1611,7 @@ async def fetch_biggest_winners_by_period(time_period: str = "month", limit: int
                 "orderBy": "PNL",
                 "limit": PAGE_SIZE,
                 "offset": offset,
-                "category": "overall",
+                "category": category,
             }
             response = await async_client.get(url, params=params)
             if response.status_code >= 400:

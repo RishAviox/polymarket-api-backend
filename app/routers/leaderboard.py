@@ -542,10 +542,14 @@ async def get_live_biggest_winners(
         "day",
         description="Time period: day, week, month, or all"
     ),
+    category: str = Query(
+        "overall",
+        description="Category slug: overall, politics, sports, crypto, finance, pop-culture, tech, etc."
+    ),
     limit: int = Query(
-        20,
+        100,
         ge=1,
-        le=100,
+        le=500,
         description="Maximum number of traders to return"
     ),
     offset: int = Query(
@@ -562,7 +566,7 @@ async def get_live_biggest_winners(
     try:
         # 1. Try DB first (instant)
         from app.services.biggest_winners_db import get_winners_from_db
-        db_winners = await get_winners_from_db(time_period, limit)
+        db_winners = await get_winners_from_db(time_period, limit, category=category)
         if db_winners:
             entries = []
             for e in db_winners:
@@ -596,11 +600,13 @@ async def get_live_biggest_winners(
         from app.services.dashboard_service import _enrich_winners_background, _WINNERS_ENRICHING
 
         # Quick fetch from Polymarket API (2-3s)
-        winners = await fetch_biggest_winners_by_period(time_period=time_period, limit=limit)
+        api_category = category if category != "overall" else "overall"
+        winners = await fetch_biggest_winners_by_period(time_period=time_period, limit=limit, category=api_category)
 
         # Trigger background enrichment (saves to DB when done)
-        if not _WINNERS_ENRICHING.get(time_period):
-            asyncio.create_task(_enrich_winners_background(time_period, limit))
+        cache_key = f"{time_period}_{category}"
+        if not _WINNERS_ENRICHING.get(cache_key):
+            asyncio.create_task(_enrich_winners_background(time_period, limit, category=category))
 
         # Return unenriched data immediately
         entries = []
@@ -635,6 +641,16 @@ async def get_live_biggest_winners(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Error generating biggest winners leaderboard: {str(e)}"
         )
+
+
+@router.get(
+    "/categories",
+    summary="Get available Polymarket categories",
+)
+async def get_categories():
+    """Return list of available categories for filtering biggest winners."""
+    from app.services.biggest_winners_db import get_available_categories
+    return await get_available_categories()
 
 
 @router.post(
