@@ -12,6 +12,7 @@ class LeaderboardEntry(BaseModel):
     pseudonym: Optional[str] = Field(None, description="Trader pseudonym")
     profile_image: Optional[str] = Field(None, description="Profile image URL")
     total_pnl: float = Field(0.0, description="Total PnL")
+    all_time_pnl: Optional[float] = Field(None, description="All-time PnL")
     roi: float = Field(0.0, description="Return on Investment (%)")
     win_rate: float = Field(0.0, description="Win rate (%)")
     total_trades: int = Field(0, description="Total number of trades")

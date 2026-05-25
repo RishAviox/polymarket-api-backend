@@ -1731,7 +1731,8 @@ async def fetch_total_trades_count(period: str = "all") -> Optional[tuple[int, i
             batch_size = 1000
             while offset < TRADES_COUNT_MAX_OFFSET:
                 response = await async_client.get(url, params={"limit": batch_size, "offset": offset})
-                response.raise_for_status()
+                if response.status_code >= 400:
+                    break  # API rejects large offsets
                 data = response.json()
                 if not isinstance(data, list) or len(data) == 0:
                     break
@@ -1751,7 +1752,8 @@ async def fetch_total_trades_count(period: str = "all") -> Optional[tuple[int, i
         batch_size = 1000
         while offset < TRADES_COUNT_MAX_OFFSET:
             response = await async_client.get(url, params={"limit": batch_size, "offset": offset})
-            response.raise_for_status()
+            if response.status_code >= 400:
+                break  # API rejects large offsets
             data = response.json()
             if not isinstance(data, list) or len(data) == 0:
                 break

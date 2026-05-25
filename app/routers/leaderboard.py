@@ -594,41 +594,76 @@ async def get_live_biggest_winners(
                 entries=entries
             )
 
-        # 2. No DB data — fetch unenriched list fast, trigger background enrichment
-        import asyncio
+        # 2. No DB data for this category — fetch from API + merge scoring from "overall" DB
         from app.services.data_fetcher import fetch_biggest_winners_by_period
-        from app.services.dashboard_service import _enrich_winners_background, _WINNERS_ENRICHING
+        from app.services.biggest_winners_db import save_winners_to_db
 
-        # Quick fetch from Polymarket API (2-3s)
         api_category = category if category != "overall" else "overall"
         winners = await fetch_biggest_winners_by_period(time_period=time_period, limit=limit, category=api_category)
 
-        # Trigger background enrichment (saves to DB when done)
-        cache_key = f"{time_period}_{category}"
-        if not _WINNERS_ENRICHING.get(cache_key):
-            asyncio.create_task(_enrich_winners_background(time_period, limit, category=category))
+        # Look up scoring data from ALL periods in the overall DB
+        score_lookup = {}
+        for p in ["all", "month", "week", "day"]:
+            overall_data = await get_winners_from_db(p, limit=500, category="overall")
+            for o in overall_data:
+                w_addr = o.get("user", "")
+                if w_addr and w_addr not in score_lookup:
+                    # Only add if it has scoring data
+                    if o.get("win_rate") or o.get("final_score"):
+                        score_lookup[w_addr] = o
+                    elif w_addr not in score_lookup:
+                        score_lookup[w_addr] = o
 
-        # Return unenriched data immediately
+        # Build entries with merged scoring
         entries = []
+        to_save = []
         for i, w in enumerate(winners):
             pnl = float(w.get("pnl", 0.0))
             vol = float(w.get("vol", 0.0))
+            wallet = w.get("user", "")
+            # Merge scoring from overall DB
+            sc = score_lookup.get(wallet, {})
+            win_rate = float(sc.get("win_rate") or 0.0)
+            final_score = float(sc.get("final_score") or 0.0)
+            at_pnl = sc.get("all_time_pnl")
+
+            entry_data = {
+                "user": wallet,
+                "userName": w.get("userName"),
+                "xUsername": w.get("xUsername"),
+                "profileImage": sc.get("profileImage") or w.get("profileImage"),
+                "pnl": pnl,
+                "all_time_pnl": float(at_pnl) if at_pnl else (pnl if time_period == "all" else None),
+                "vol": vol,
+                "rank": w.get("rank") or (i + 1),
+                "win_rate": win_rate if win_rate > 0 else None,
+                "stake_yield": (pnl / vol * 100) if vol > 0 else None,
+                "final_score": final_score if final_score > 0 else None,
+            }
+            to_save.append(entry_data)
+
             entries.append(LeaderboardEntry(
                 rank=w.get("rank") or (i + 1),
-                wallet_address=w.get("user", ""),
+                wallet_address=wallet,
                 name=w.get("userName"),
                 pseudonym=w.get("xUsername"),
-                profile_image=w.get("profileImage"),
+                profile_image=entry_data["profileImage"],
                 total_pnl=pnl,
-                all_time_pnl=pnl if time_period == "all" else None,
+                all_time_pnl=entry_data["all_time_pnl"],
                 roi=(pnl / vol * 100) if vol > 0 else 0.0,
-                win_rate=0.0,
-                final_score=0.0,
+                win_rate=win_rate,
+                final_score=final_score,
                 total_trades=0,
                 total_trades_with_pnl=0,
                 winning_trades=0,
                 total_stakes=vol,
             ))
+
+        # Save to DB for instant reads next time
+        try:
+            await save_winners_to_db(time_period, to_save, category=category)
+        except Exception:
+            pass
 
         return LeaderboardResponse(
             period=time_period,
