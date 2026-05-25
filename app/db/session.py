@@ -42,6 +42,32 @@ async def get_async_session():
         yield session
 
 async def init_db():
-    """Initialize database by creating all tables."""
+    """Initialize database by creating all tables + auto-add missing columns."""
+    from sqlalchemy import text, inspect as sa_inspect
+
     async with engine.begin() as conn:
+        # 1. Create any new tables
         await conn.run_sync(Base.metadata.create_all)
+
+        # 2. Auto-add missing columns to existing tables
+        def _add_missing_columns(sync_conn):
+            inspector = sa_inspect(sync_conn)
+            for table in Base.metadata.sorted_tables:
+                if not inspector.has_table(table.name):
+                    continue
+                existing_cols = {c["name"] for c in inspector.get_columns(table.name)}
+                for col in table.columns:
+                    if col.name not in existing_cols:
+                        col_type = col.type.compile(sync_conn.dialect)
+                        default = ""
+                        if col.default is not None:
+                            default = f" DEFAULT {col.default.arg!r}" if hasattr(col.default, 'arg') else ""
+                        nullable = "" if col.nullable else " NOT NULL"
+                        sql = f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" {col_type}{nullable}{default}'
+                        try:
+                            sync_conn.execute(text(sql))
+                            print(f"[AUTO-MIGRATE] Added column {table.name}.{col.name} ({col_type})")
+                        except Exception as e:
+                            pass  # Column might already exist in a different form
+
+        await conn.run_sync(_add_missing_columns)

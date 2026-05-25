@@ -29,14 +29,14 @@ async def save_winners_to_db(period: str, winners: List[Dict[str, Any]], categor
         return 0
 
     async with async_session_factory() as session:
-        # Delete old entries for this period+category
-        await session.execute(
-            text("DELETE FROM biggest_winners WHERE period = :period AND category = :category"),
-            {"period": period, "category": category}
-        )
-
-        # Insert new entries
+        # Upsert — never delete existing enriched data
+        # ON CONFLICT DO UPDATE with COALESCE preserves win_rate/final_score
+        seen_wallets = set()
         for w in winners:
+            wallet = w.get("user") or w.get("wallet_address") or ""
+            if wallet in seen_wallets:
+                continue
+            seen_wallets.add(wallet)
             await session.execute(
                 text("""
                     INSERT INTO biggest_winners
@@ -44,11 +44,23 @@ async def save_winners_to_db(period: str, winners: List[Dict[str, Any]], categor
                      pnl, all_time_pnl, volume, win_rate, stake_yield, final_score, updated_at)
                     VALUES (:period, :category, :rank, :wallet, :name, :pseudonym, :profile_image,
                             :pnl, :all_time_pnl, :volume, :win_rate, :stake_yield, :final_score, NOW())
+                    ON CONFLICT (period, category, wallet_address) DO UPDATE SET
+                        rank = EXCLUDED.rank,
+                        name = COALESCE(EXCLUDED.name, biggest_winners.name),
+                        pseudonym = COALESCE(EXCLUDED.pseudonym, biggest_winners.pseudonym),
+                        profile_image = COALESCE(EXCLUDED.profile_image, biggest_winners.profile_image),
+                        pnl = EXCLUDED.pnl,
+                        all_time_pnl = COALESCE(EXCLUDED.all_time_pnl, biggest_winners.all_time_pnl),
+                        volume = EXCLUDED.volume,
+                        win_rate = COALESCE(EXCLUDED.win_rate, biggest_winners.win_rate),
+                        stake_yield = COALESCE(EXCLUDED.stake_yield, biggest_winners.stake_yield),
+                        final_score = COALESCE(EXCLUDED.final_score, biggest_winners.final_score),
+                        updated_at = NOW()
                 """),
                 {
                     "period": period,
                     "category": category,
-                    "rank": w.get("rank") or 0,
+                    "rank": int(w.get("rank") or 0),
                     "wallet": w.get("user") or w.get("wallet_address") or "",
                     "name": w.get("userName") or w.get("name"),
                     "pseudonym": w.get("xUsername") or w.get("pseudonym"),
@@ -94,7 +106,8 @@ async def get_winners_from_db(period: str, limit: int = 100, category: str = "ov
             "profileImage": r[4],
             "profile_image": r[4],
             "pnl": float(r[5]) if r[5] is not None else 0.0,
-            "all_time_pnl": float(r[6]) if r[6] is not None else None,
+            # For "all" period, pnl IS all-time pnl; fallback when all_time_pnl is null
+            "all_time_pnl": float(r[6]) if r[6] is not None else (float(r[5]) if r[5] is not None and period == "all" else None),
             "vol": float(r[7]) if r[7] is not None else 0.0,
             "total_volume": float(r[7]) if r[7] is not None else 0.0,
             "win_rate": float(r[8]) if r[8] is not None else None,
