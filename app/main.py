@@ -74,7 +74,6 @@ async def startup_event():
 
     if enable_broadcaster:
         from app.services.activity_broadcaster import broadcaster
-        import asyncio
         asyncio.create_task(broadcaster.start())
         logger.info("🚀 Activity broadcaster auto-start enabled")
     else:
