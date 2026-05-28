@@ -5,7 +5,7 @@ Usage:
     python scripts/fetch_30k_traders.py
 
 Output:
-    data/traders_30k.csv
+    data/traders_3k.csv
 """
 import asyncio
 import csv
@@ -19,9 +19,9 @@ from app.services.data_fetcher import async_client
 
 API_URL = "https://data-api.polymarket.com/v1/leaderboard"
 PAGE_SIZE = 50  # Polymarket API caps at 50 per page
-TARGET = 30000
+TARGET = 3000
 OUTPUT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
-OUTPUT_FILE = os.path.join(OUTPUT_DIR, "traders_30k.csv")
+OUTPUT_FILE = os.path.join(OUTPUT_DIR, "traders_3k.csv")
 
 CSV_HEADERS = [
     "rank",
@@ -125,8 +125,33 @@ async def main():
             })
 
     file_size = os.path.getsize(OUTPUT_FILE)
-    print(f"Saved to: {OUTPUT_FILE}")
+    print(f"Saved CSV to: {OUTPUT_FILE}")
     print(f"File size: {file_size / 1024:.1f} KB")
+
+    # Also save to DB (biggest_winners table, period=all, category=overall)
+    print(f"\nSaving {len(unique_traders):,} traders to DB...")
+    from app.services.biggest_winners_db import save_winners_to_db
+
+    db_data = []
+    for i, t in enumerate(unique_traders):
+        pnl = float(t.get("pnl", 0))
+        vol = float(t.get("vol", 0))
+        db_data.append({
+            "user": t.get("proxyWallet", ""),
+            "userName": t.get("userName", ""),
+            "xUsername": t.get("xUsername", ""),
+            "profileImage": t.get("profileImage", ""),
+            "pnl": pnl,
+            "all_time_pnl": pnl,
+            "vol": vol,
+            "rank": t.get("rank", i + 1),
+            "win_rate": None,
+            "stake_yield": (pnl / vol * 100) if vol > 0 else None,
+            "final_score": None,
+        })
+
+    saved = await save_winners_to_db("all", db_data, category="overall")
+    print(f"Saved {saved} traders to DB (period=all, category=overall)")
 
 
 if __name__ == "__main__":

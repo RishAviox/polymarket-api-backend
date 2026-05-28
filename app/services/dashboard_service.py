@@ -1253,7 +1253,7 @@ async def get_global_dashboard_stats(session: AsyncSession, period: str = "all")
         biggest_winners_month: List[Dict] = []
         try:
             from app.services.biggest_winners_scheduler import get_stored_biggest_winners
-            biggest_winners_month = get_stored_biggest_winners(limit=100)
+            biggest_winners_month = get_stored_biggest_winners(limit=3000)
             if not biggest_winners_month and _BIGGEST_WINNERS_CACHE.get("data"):
                 biggest_winners_month = (_BIGGEST_WINNERS_CACHE["data"] or [])[:20]
         except Exception:

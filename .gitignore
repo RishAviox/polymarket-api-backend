@@ -45,3 +45,9 @@ cython_debug/
 temp_auto_push.bat
 temp_interactive_push.bat
 .gitignore
+
+# Generated data files
+traders_3k.csv
+traders_30k.csv
+biggest_winners_with_scoring.json
+*.log

@@ -547,9 +547,9 @@ async def get_live_biggest_winners(
         description="Category slug: overall, politics, sports, crypto, finance, pop-culture, tech, etc."
     ),
     limit: int = Query(
-        100,
+        3000,
         ge=1,
-        le=500,
+        le=5000,
         description="Maximum number of traders to return"
     ),
     offset: int = Query(
@@ -604,7 +604,7 @@ async def get_live_biggest_winners(
         # Look up scoring data from ALL periods in the overall DB
         score_lookup = {}
         for p in ["all", "month", "week", "day"]:
-            overall_data = await get_winners_from_db(p, limit=500, category="overall")
+            overall_data = await get_winners_from_db(p, limit=5000, category="overall")
             for o in overall_data:
                 w_addr = o.get("user", "")
                 if w_addr and w_addr not in score_lookup:

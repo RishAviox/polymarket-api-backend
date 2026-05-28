@@ -99,7 +99,7 @@ async def startup_event():
             all_winners_by_period = {}
             for period in ["all", "month", "week", "day"]:
                 try:
-                    winners = await fetch_biggest_winners_by_period(time_period=period, limit=100)
+                    winners = await fetch_biggest_winners_by_period(time_period=period, limit=3000)
                     if winners:
                         quick = []
                         for w in winners:
@@ -137,7 +137,7 @@ async def startup_event():
 
             logger.info(f"[AUTO] Phase 2: Enriching {len(unique_wallets)} unique wallets...")
             wallet_scores = {}
-            BATCH = 3
+            BATCH = 5
             for i in range(0, len(unique_wallets), BATCH):
                 batch = unique_wallets[i:i + BATCH]
                 tasks = []
@@ -152,69 +152,54 @@ async def startup_event():
                     logger.info(f"[AUTO] Phase 2: Enriched {done}/{len(unique_wallets)}")
                 await asyncio.sleep(0.5)
 
-            # Phase 3: Update DB with enriched data
-            for period, winners in all_winners_by_period.items():
-                for w in winners:
-                    sc = wallet_scores.get(w.get("user", ""), {})
-                    if sc.get("win_rate") is not None:
-                        w["win_rate"] = sc["win_rate"]
-                    if sc.get("final_score") is not None:
-                        w["final_score"] = sc["final_score"]
-                    if sc.get("all_time_pnl") is not None:
-                        w["all_time_pnl"] = sc["all_time_pnl"]
-                    if sc.get("profileImage"):
-                        w["profileImage"] = sc["profileImage"]
-                try:
-                    saved = await save_winners_to_db(period, winners, category="overall")
-                    logger.info(f"[AUTO] Phase 3: Updated {saved} enriched winners for period={period}")
-                except Exception as e:
-                    logger.warning(f"[AUTO] Phase 3 failed period={period}: {e}")
+            # Phase 3: Update win_rate directly in DB for ALL rows of enriched wallets
+            from sqlalchemy import text as sa_text
+            from app.db.session import AsyncSessionLocal
+            updated_count = 0
+            async with AsyncSessionLocal() as session:
+                for wallet, sc in wallet_scores.items():
+                    wr = sc.get("win_rate")
+                    if wr is not None and wr > 0:
+                        try:
+                            await session.execute(
+                                sa_text("UPDATE biggest_winners SET win_rate = :wr WHERE wallet_address = :w AND (win_rate IS NULL OR win_rate = 0)"),
+                                {"wr": wr, "w": wallet}
+                            )
+                            updated_count += 1
+                        except Exception:
+                            pass
+                    fs = sc.get("final_score")
+                    if fs is not None and fs > 0:
+                        try:
+                            await session.execute(
+                                sa_text("UPDATE biggest_winners SET final_score = :fs WHERE wallet_address = :w AND (final_score IS NULL OR final_score = 0)"),
+                                {"fs": fs, "w": wallet}
+                            )
+                        except Exception:
+                            pass
+                await session.commit()
+            logger.info(f"[AUTO] Phase 3: Updated win_rate for {updated_count} wallets across all periods")
 
             logger.info("[AUTO] Full refresh complete. Next in 15 min.")
-            await asyncio.sleep(900)  # 15 minutes
+            await asyncio.sleep(3600)  # 60 minutes (3K traders takes longer to enrich)
 
     async def _safe_enrich(wallet, get_profile_stat_data):
-        """Lightweight enrichment — fetch limited positions for win rate, use cache if available."""
+        """
+        Uses the SAME profile-stat scoring pipeline as the profile page.
+        Returns exact same win_rate + final_score values.
+        """
         try:
-            import asyncio
-            from app.services.dashboard_service import _PROFILE_STAT_CACHE
-
-            # Check if already cached from a profile page visit
-            cache_key = wallet.lower()
-            cached = _PROFILE_STAT_CACHE.get(cache_key)
-            if cached and cached.get("data"):
-                metrics = cached["data"].get("scoring_metrics") or {}
-                profile = cached["data"].get("profile") or {}
-                return {
-                    "win_rate": metrics.get("win_rate"),
-                    "final_score": metrics.get("final_score"),
-                    "all_time_pnl": metrics.get("total_pnl"),
-                    "profileImage": profile.get("profileImage"),
-                }
-
-            # Lightweight: fetch only 200 closed positions (enough for win rate estimate)
-            from app.services.data_fetcher import async_client
-            r = await asyncio.wait_for(
-                async_client.get("https://data-api.polymarket.com/v1/closed-positions", params={
-                    "user": wallet, "sortBy": "timestamp", "sortDirection": "DESC", "limit": 200,
-                }),
-                timeout=10.0,
+            data = await asyncio.wait_for(
+                get_profile_stat_data(wallet, force_refresh=False, skip_trades=True),
+                timeout=45.0,
             )
-            if r.status_code != 200:
-                return {}
-            positions = r.json()
-            if not isinstance(positions, list) or not positions:
-                return {}
-
-            wins = sum(1 for p in positions if float(p.get("realizedPnl") or p.get("realized_pnl") or 0) > 0)
-            total = len(positions)
-            win_rate = (wins / total * 100) if total > 0 else None
-
+            metrics = data.get("scoring_metrics") or {}
+            profile = data.get("profile") or {}
             return {
-                "win_rate": win_rate,
-                "final_score": None,  # Requires full scoring pipeline — skip for speed
-                "all_time_pnl": None,
-                "profileImage": None,
+                "win_rate": metrics.get("win_rate"),
+                "final_score": metrics.get("final_score"),
+                "all_time_pnl": metrics.get("total_pnl"),
+                "profileImage": profile.get("profileImage"),
             }
         except Exception:
             return {}

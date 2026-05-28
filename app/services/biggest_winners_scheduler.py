@@ -107,7 +107,7 @@ async def refresh_biggest_winners_job() -> List[Dict[str, Any]]:
 
         logger.info("Refreshing biggest winners of the month (API + scoring)...")
         # Bypass cache so we always fetch fresh; result is then stored in cache and file with 12h TTL
-        records = await fetch_biggest_winners_month_with_scoring(limit=100, force_refresh=True)
+        records = await fetch_biggest_winners_month_with_scoring(limit=3000, force_refresh=True)
         if records:
             save_biggest_winners_to_file(records)
             # Update in-memory cache with 12h TTL (done inside fetch_* when we set it)
