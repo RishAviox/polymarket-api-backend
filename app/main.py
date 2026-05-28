@@ -159,26 +159,28 @@ async def startup_event():
             async with AsyncSessionLocal() as session:
                 for wallet, sc in wallet_scores.items():
                     wr = sc.get("win_rate")
-                    if wr is not None and wr > 0:
-                        try:
-                            await session.execute(
-                                sa_text("UPDATE biggest_winners SET win_rate = :wr WHERE wallet_address = :w AND (win_rate IS NULL OR win_rate = 0)"),
-                                {"wr": wr, "w": wallet}
-                            )
-                            updated_count += 1
-                        except Exception:
-                            pass
                     fs = sc.get("final_score")
-                    if fs is not None and fs > 0:
+                    if wr is not None or fs is not None:
                         try:
-                            await session.execute(
-                                sa_text("UPDATE biggest_winners SET final_score = :fs WHERE wallet_address = :w AND (final_score IS NULL OR final_score = 0)"),
-                                {"fs": fs, "w": wallet}
-                            )
+                            # Always overwrite with latest values from profile-stat pipeline
+                            updates = []
+                            params = {"w": wallet}
+                            if wr is not None:
+                                updates.append("win_rate = :wr")
+                                params["wr"] = wr
+                            if fs is not None:
+                                updates.append("final_score = :fs")
+                                params["fs"] = fs
+                            if updates:
+                                await session.execute(
+                                    sa_text(f"UPDATE biggest_winners SET {', '.join(updates)} WHERE wallet_address = :w"),
+                                    params
+                                )
+                                updated_count += 1
                         except Exception:
                             pass
                 await session.commit()
-            logger.info(f"[AUTO] Phase 3: Updated win_rate for {updated_count} wallets across all periods")
+            logger.info(f"[AUTO] Phase 3: Updated {updated_count} wallets across all periods")
 
             logger.info("[AUTO] Full refresh complete. Next in 15 min.")
             await asyncio.sleep(3600)  # 60 minutes (3K traders takes longer to enrich)

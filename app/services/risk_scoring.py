@@ -182,11 +182,11 @@ def _compute_top_drawdowns(equity_curve: List[float], n: int = 2) -> List[dict]:
     """
     Find top N distinct drawdown events from equity curve.
     Each drawdown is {units, peak_value, trough_value, peak_idx, trough_idx, pct}.
+    Percentage = drop / abs(peak) * 100 — handles negative peaks too.
     """
     if len(equity_curve) < 2:
         return []
 
-    # Find all drawdown events (peak → trough → recovery)
     events = []
     peak = equity_curve[0]
     peak_idx = 0
@@ -194,19 +194,26 @@ def _compute_top_drawdowns(equity_curve: List[float], n: int = 2) -> List[dict]:
     trough_idx = 0
     in_drawdown = False
 
+    def _calc_pct(drop: float, peak_val: float) -> float:
+        """Calculate drawdown % relative to peak. Handles 0 and negative peaks."""
+        abs_peak = abs(peak_val)
+        if abs_peak < 0.01:
+            # Peak is ~0 — use total equity range as denominator
+            eq_range = max(equity_curve) - min(equity_curve)
+            return (drop / eq_range * 100) if eq_range > 0 else 0.0
+        return (drop / abs_peak * 100)
+
     for i, value in enumerate(equity_curve):
         if value > peak:
-            # New peak — if we were in a drawdown, record it
             if in_drawdown and (peak - trough) > 0:
                 drop = peak - trough
-                pct = (drop / peak * 100) if peak > 0 else 0.0
                 events.append({
                     "units": drop,
                     "peak_value": peak,
                     "trough_value": trough,
                     "peak_idx": peak_idx,
                     "trough_idx": trough_idx,
-                    "pct": pct,
+                    "pct": round(_calc_pct(drop, peak), 2),
                 })
             peak = value
             peak_idx = i
@@ -221,17 +228,15 @@ def _compute_top_drawdowns(equity_curve: List[float], n: int = 2) -> List[dict]:
     # Capture final drawdown if still in one
     if in_drawdown and (peak - trough) > 0:
         drop = peak - trough
-        pct = (drop / peak * 100) if peak > 0 else 0.0
         events.append({
             "units": drop,
             "peak_value": peak,
             "trough_value": trough,
             "peak_idx": peak_idx,
             "trough_idx": trough_idx,
-            "pct": pct,
+            "pct": round(_calc_pct(drop, peak), 2),
         })
 
-    # Sort by size descending
     events.sort(key=lambda e: e["units"], reverse=True)
     return events[:n]
 
