@@ -90,7 +90,6 @@ async def startup_event():
 
     # Auto-populate all periods in background on startup + enrich with scoring
     async def auto_populate_winners():
-        import asyncio
         await asyncio.sleep(5)  # Wait for app to fully start
         from app.services.data_fetcher import fetch_biggest_winners_by_period
         from app.services.biggest_winners_db import save_winners_to_db
