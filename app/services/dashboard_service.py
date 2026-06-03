@@ -1519,15 +1519,16 @@ async def get_profile_stat_data(wallet_address: str, force_refresh: bool = False
         {"name": username}
     )
 
-    # CRITICAL: Override trade counts with official Source of Truth (API)
-    # This prevents artificially low Confidence Scores when skip_trades=True or when fetching is limited.
-    # The Confidence Score formula depends on 'total_trades_with_pnl', so we assume the full count 
-    # consists of valid trades (stats approximation).
+    # Prediction count: use the best available source.
+    # 1. position_based_count = actual positions fetched (most reliable, no API blocks)
+    # 2. official_trade_count from polymarket.com/api/profile/stats (often 403-blocked on server)
+    # Take the maximum — if the official API came through and is higher, use it.
+    position_based_count = len(closed_positions) + len(active_positions)
     official_trade_count = traded_count or (profile_stats.get("trades", 0) if profile_stats else 0)
-    if official_trade_count > 0:
-        # Update metrics to reflect full history size
-        trader_metrics["total_trades_with_pnl"] = official_trade_count
-        trader_metrics["total_trades"] = official_trade_count
+    best_count = max(position_based_count, official_trade_count)
+    if best_count > 0:
+        trader_metrics["total_trades"] = best_count
+        trader_metrics["total_trades_with_pnl"] = best_count
 
     # Override PnL and volume with official Polymarket leaderboard values BEFORE scoring
     # so that final_score, ROI, and the displayed metrics all use the same source of truth.

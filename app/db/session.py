@@ -20,8 +20,9 @@ engine = create_async_engine(
     settings.DATABASE_URL, 
     **engine_kwargs,
     connect_args={
-        "timeout": 60,           # Connection timeout in seconds
-        "command_timeout": 600   # Command execution timeout in seconds (Increased for high-volume sync)
+        "timeout": 60,
+        "command_timeout": 600,
+        "ssl": "require",
     }
 )
 

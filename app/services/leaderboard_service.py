@@ -150,8 +150,12 @@ def process_trader_data_points(
             sell_volume += size
 
     # 2. Closed Positions (Stakes, Realized PnL, Win Rate)
-    # Sort for MDD
-    sorted_closed = sorted(closed_positions, key=lambda x: x.get("timestamp") or x.get("time") or 0)
+    # Sort for MDD — positions with missing/zero timestamps go to the END so they don't
+    # create a fake early peak that inflates the max drawdown calculation.
+    def _ts(x):
+        t = x.get("timestamp") or x.get("time") or 0
+        return t if t > 0 else float('inf')
+    sorted_closed = sorted(closed_positions, key=_ts)
     running_pnl_accumulator = 0.0
     equity_curve = [0.0]
     
