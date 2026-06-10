@@ -19,13 +19,20 @@ CATEGORIES = [
     "pop-culture", "tech", "economy", "weather", "geopolitics", "elections"
 ]
 
+# Phase 2 enrichment tuning. Keep aggregate concurrency low — each wallet's
+# closed-positions fetch already fans out into ~12-20 parallel requests, so a high
+# BATCH triggers Polymarket rate-limiting and the timeouts that left rows as "—".
+BATCH = 5           # wallets enriched concurrently
+MAX_PASSES = 4      # retry passes for wallets that failed earlier passes
+GAP_SECONDS = 0.4   # pause between batches to stay under Polymarket rate limits
+
 
 async def main():
     from sqlalchemy import text
     from app.db.session import engine
     from app.services.data_fetcher import fetch_biggest_winners_by_period
     from app.services.biggest_winners_db import save_winners_to_db
-    from app.services.dashboard_service import get_profile_stat_data
+    from app.services.winner_enrichment import enrich_one_wallet
 
     start = time.time()
 
@@ -50,6 +57,10 @@ async def main():
                     for w in winners:
                         pnl = float(w.get("pnl", 0.0))
                         vol = float(w.get("vol", 0.0))
+                        # Use the API-provided winRate when present (free, no extra
+                        # call); Phase 2 fills the rest. save_winners_to_db COALESCEs,
+                        # so passing None here never clobbers existing enriched data.
+                        api_wr = w.get("winRate")
                         quick.append({
                             "user": w.get("user", ""),
                             "userName": w.get("userName"),
@@ -59,7 +70,7 @@ async def main():
                             "all_time_pnl": pnl,
                             "vol": vol,
                             "rank": w.get("rank", 0),
-                            "win_rate": None,
+                            "win_rate": float(api_wr) if api_wr is not None else None,
                             "stake_yield": (pnl / vol * 100) if vol > 0 else None,
                             "final_score": None,
                         })
@@ -80,66 +91,138 @@ async def main():
     # Phase 2: Enrich win_rate + final_score for ALL unique wallets
     # ==========================================
     print("=" * 60)
-    print("PHASE 2: Enrich win_rate + final_score (profile-stat pipeline)")
+    print("PHASE 2: Enrich win_rate + final_score + stake_yield (robust)")
     print("=" * 60)
 
-    async with engine.begin() as conn:
-        r = await conn.execute(text(
-            "SELECT DISTINCT wallet_address FROM biggest_winners "
-            "WHERE win_rate IS NULL OR win_rate = 0 OR final_score IS NULL OR final_score = 0"
-        ))
-        wallets = [row[0] for row in r.fetchall()]
+    # pnl_median only feeds the display-only `pnl_shrunk` field — no effect on
+    # win_rate / final_score / stake_yield. Computing it hits the Polymarket API for
+    # every wallet in wallet_address.txt (slow, rate-limit-prone), so we skip it.
+    pnl_median = 0.0
 
-    print(f"{len(wallets)} wallets need enrichment (10 concurrent)\n")
-
-    BATCH = 10
-    enriched_wr = 0
-    enriched_fs = 0
-    phase2_start = time.time()
-
-    async def enrich(wallet):
-        try:
-            data = await asyncio.wait_for(
-                get_profile_stat_data(wallet, force_refresh=False, skip_trades=True),
-                timeout=45.0,
-            )
-            metrics = data.get("scoring_metrics") or {}
-            return wallet, metrics.get("win_rate"), metrics.get("final_score")
-        except:
-            return wallet, None, None
-
-    for i in range(0, len(wallets), BATCH):
-        batch = wallets[i:i + BATCH]
-        results = await asyncio.gather(*[enrich(w) for w in batch])
-
+    async def load_targets():
         async with engine.begin() as conn:
-            for wallet, wr, fs in results:
-                if wr is not None and wr > 0:
-                    await conn.execute(
-                        text("UPDATE biggest_winners SET win_rate = :wr WHERE wallet_address = :w AND (win_rate IS NULL OR win_rate = 0)"),
-                        {"wr": wr, "w": wallet}
-                    )
-                    enriched_wr += 1
-                if fs is not None and fs > 0:
-                    await conn.execute(
-                        text("UPDATE biggest_winners SET final_score = :fs WHERE wallet_address = :w AND (final_score IS NULL OR final_score = 0)"),
-                        {"fs": fs, "w": wallet}
-                    )
-                    enriched_fs += 1
+            # NULL = not computed. 0 is a valid value and is NOT re-fetched.
+            r = await conn.execute(text(
+                "SELECT DISTINCT wallet_address FROM biggest_winners "
+                "WHERE win_rate IS NULL OR final_score IS NULL OR stake_yield IS NULL"
+            ))
+            return [row[0] for row in r.fetchall()]
 
-        done = min(i + BATCH, len(wallets))
-        elapsed = time.time() - phase2_start
-        rate = done / elapsed if elapsed > 0 else 0
-        eta = (len(wallets) - done) / rate if rate > 0 else 0
-        if done % 50 == 0 or done == len(wallets):
-            print(f"  {done}/{len(wallets)}  |  wr={enriched_wr}  fs={enriched_fs}  |  {rate:.1f}/s  ETA: {eta:.0f}s")
-        await asyncio.sleep(0.3)
+    wallets = await load_targets()
+    original_targets = list(wallets)  # everything we attempt live this run
+    print(f"{len(wallets)} wallets need enrichment ({BATCH} concurrent, up to {MAX_PASSES} passes)\n")
+
+    written = 0
+    phase2_start = time.time()
+    fallbacks = {}  # wallet -> latest best-effort (win_rate, final_score) from official data
+
+    for pass_no in range(1, MAX_PASSES + 1):
+        if not wallets:
+            break
+        failed = []
+
+        for i in range(0, len(wallets), BATCH):
+            batch = wallets[i:i + BATCH]
+            results = await asyncio.gather(*[enrich_one_wallet(w, pnl_median) for w in batch])
+
+            for wallet, res in zip(batch, results):
+                fallbacks[wallet] = (res.get("fallback_win_rate"), res.get("fallback_final_score"))
+            try:
+                async with engine.begin() as conn:
+                    for wallet, res in zip(batch, results):
+                        # Fill ONLY columns currently NULL, and only with real values —
+                        # never modify an existing value. Each field is independent so
+                        # stake_yield is saved even if the closed-positions fetch failed.
+                        if res.get("win_rate") is not None:
+                            await conn.execute(
+                                text("UPDATE biggest_winners SET win_rate = :v "
+                                     "WHERE wallet_address = :w AND win_rate IS NULL"),
+                                {"v": res["win_rate"], "w": wallet},
+                            )
+                        if res.get("final_score") is not None:
+                            await conn.execute(
+                                text("UPDATE biggest_winners SET final_score = :v "
+                                     "WHERE wallet_address = :w AND final_score IS NULL"),
+                                {"v": res["final_score"], "w": wallet},
+                            )
+                        if res.get("stake_yield") is not None:
+                            await conn.execute(
+                                text("UPDATE biggest_winners SET stake_yield = :v "
+                                     "WHERE wallet_address = :w AND stake_yield IS NULL"),
+                                {"v": res["stake_yield"], "w": wallet},
+                            )
+                # Commit succeeded — tally results.
+                for wallet, res in zip(batch, results):
+                    if res.get("scores_ok"):
+                        written += 1
+                    else:
+                        failed.append(wallet)  # retry win_rate/final_score in a later pass
+            except Exception as e:
+                # DB hiccup (e.g. remote connection drop) — re-queue the whole batch.
+                print(f"  ⚠ batch write failed ({type(e).__name__}); re-queueing {len(batch)} wallets")
+                failed.extend(batch)
+
+            done = min(i + BATCH, len(wallets))
+            elapsed = time.time() - phase2_start
+            rate = done / elapsed if elapsed > 0 else 0
+            if done % 50 == 0 or done == len(wallets):
+                eta = (len(wallets) - done) / rate if rate > 0 else 0
+                print(f"  pass {pass_no}: {done}/{len(wallets)} | written={written} "
+                      f"failed={len(failed)} | {rate:.1f}/s ETA {eta:.0f}s")
+            await asyncio.sleep(GAP_SECONDS)
+
+        wallets = failed
+        if wallets:
+            print(f"  pass {pass_no}: {len(wallets)} wallets failed, retrying after backoff...")
+            await asyncio.sleep(3 * pass_no)
+
+    # Step A — fill any still-NULL win_rate / final_score with the official-data
+    # fallback (best-effort from live) for wallets the accurate compute couldn't reach.
+    fb_filled = 0
+    if wallets:
+        async with engine.begin() as conn:
+            for wallet in wallets:
+                fb_wr, fb_fs = fallbacks.get(wallet, (None, None))
+                if fb_wr is not None:
+                    await conn.execute(
+                        text("UPDATE biggest_winners SET win_rate = :v "
+                             "WHERE wallet_address = :w AND win_rate IS NULL"),
+                        {"v": fb_wr, "w": wallet},
+                    )
+                if fb_fs is not None:
+                    await conn.execute(
+                        text("UPDATE biggest_winners SET final_score = :v "
+                             "WHERE wallet_address = :w AND final_score IS NULL"),
+                        {"v": fb_fs, "w": wallet},
+                    )
+                if fb_wr is not None or fb_fs is not None:
+                    fb_filled += 1
+
+    # Step B — coerce to 0. We attempted live for every wallet this run; any cell still
+    # NULL means live had no data, so set it to 0 (never leave "—").
+    coerced = 0
+    if original_targets:
+        async with engine.begin() as conn:
+            res = await conn.execute(
+                text("""
+                    UPDATE biggest_winners SET
+                        win_rate    = COALESCE(win_rate, 0),
+                        stake_yield = COALESCE(stake_yield, 0),
+                        final_score = COALESCE(final_score, 0)
+                    WHERE wallet_address = ANY(:wallets)
+                      AND (win_rate IS NULL OR stake_yield IS NULL OR final_score IS NULL)
+                """),
+                {"wallets": original_targets},
+            )
+            coerced = res.rowcount
 
     total_time = time.time() - start
     print(f"\n{'=' * 60}")
     print(f"ALL DONE!")
     print(f"  Phase 1: {len(PERIODS)} periods x {len(CATEGORIES)} categories = {total_combos} combos")
-    print(f"  Phase 2: win_rate={enriched_wr}, final_score={enriched_fs}")
+    print(f"  Phase 2: wrote {written} wallets accurately"
+          + (f", {fb_filled} via official-data fallback" if fb_filled else "")
+          + (f", coerced {coerced} empty cells to 0" if coerced else ""))
     print(f"  Total time: {total_time:.0f}s")
     print(f"{'=' * 60}")
 

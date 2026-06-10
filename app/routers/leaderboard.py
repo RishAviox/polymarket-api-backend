@@ -621,11 +621,17 @@ async def get_live_biggest_winners(
             pnl = float(w.get("pnl", 0.0))
             vol = float(w.get("vol", 0.0))
             wallet = w.get("user", "")
-            # Merge scoring from overall DB
+            # Merge scoring from overall DB. Keep None as "missing" (NOT 0) so a real
+            # 0% win rate / 0 score is preserved instead of being dropped to "—".
             sc = score_lookup.get(wallet, {})
-            win_rate = float(sc.get("win_rate") or 0.0)
-            final_score = float(sc.get("final_score") or 0.0)
+            api_wr = w.get("winRate")
+            win_rate = sc.get("win_rate")
+            if win_rate is None and api_wr is not None:
+                win_rate = float(api_wr)  # fall back to API-provided win rate
+            final_score = sc.get("final_score")
             at_pnl = sc.get("all_time_pnl")
+            # Stake yield from this row's pnl/vol; fall back to scoring DB's value.
+            stake_yield = (pnl / vol * 100) if vol > 0 else sc.get("stake_yield")
 
             entry_data = {
                 "user": wallet,
@@ -636,9 +642,9 @@ async def get_live_biggest_winners(
                 "all_time_pnl": float(at_pnl) if at_pnl else (pnl if time_period == "all" else None),
                 "vol": vol,
                 "rank": w.get("rank") or (i + 1),
-                "win_rate": win_rate if win_rate > 0 else None,
-                "stake_yield": (pnl / vol * 100) if vol > 0 else None,
-                "final_score": final_score if final_score > 0 else None,
+                "win_rate": float(win_rate) if win_rate is not None else None,
+                "stake_yield": float(stake_yield) if stake_yield is not None else None,
+                "final_score": float(final_score) if final_score is not None else None,
             }
             to_save.append(entry_data)
 
@@ -650,9 +656,9 @@ async def get_live_biggest_winners(
                 profile_image=entry_data["profileImage"],
                 total_pnl=pnl,
                 all_time_pnl=entry_data["all_time_pnl"],
-                roi=(pnl / vol * 100) if vol > 0 else 0.0,
-                win_rate=win_rate,
-                final_score=final_score,
+                roi=entry_data["stake_yield"],
+                win_rate=entry_data["win_rate"],
+                final_score=entry_data["final_score"],
                 total_trades=0,
                 total_trades_with_pnl=0,
                 winning_trades=0,

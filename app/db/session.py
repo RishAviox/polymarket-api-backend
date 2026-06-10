@@ -6,6 +6,10 @@ from app.db.base import Base
 # Configure engine arguments based on database type
 engine_kwargs = {
     "echo": False,
+    # Test each pooled connection with a lightweight ping before use and transparently
+    # replace dead ones. Prevents "connection was closed in the middle of operation"
+    # against the remote DB during long-running jobs (e.g. enrichment scripts).
+    "pool_pre_ping": True,
 }
 
 # PostgreSQL-specific optimizations
@@ -13,7 +17,8 @@ if "sqlite" not in settings.DATABASE_URL:
     engine_kwargs.update({
         "pool_size": 150,          # Increased for maximum sync speed
         "max_overflow": 50,       # Increased for peak loads
-        "pool_timeout": 60        # Increased timeout for high contention
+        "pool_timeout": 60,       # Increased timeout for high contention
+        "pool_recycle": 1800,     # Recycle connections older than 30 min (avoid server idle-close)
     })
 
 engine = create_async_engine(

@@ -1550,6 +1550,22 @@ async def fetch_leaderboard_stats(wallet_address: str, time_period: str = "all",
                 stats["rank"] = int(item.get("rank", 0))
             except (ValueError, TypeError):
                 stats["rank"] = 0
+
+            # Optional fields the leaderboard API sometimes provides — used as a
+            # fallback so win rate / rating can be filled even when the per-wallet
+            # closed-positions fetch fails. Absent for most rows; harmless if missing.
+            wr = item.get("winRate")
+            if wr is not None:
+                try:
+                    stats["win_rate"] = float(wr)
+                except (ValueError, TypeError):
+                    pass
+            tt = item.get("totalTrades")
+            if tt is not None:
+                try:
+                    stats["total_trades"] = int(tt)
+                except (ValueError, TypeError):
+                    pass
             return stats
         return stats
     except httpx.HTTPStatusError as e:
