@@ -94,5 +94,22 @@ class Settings:
     GOLDSKY_WEBHOOK_SECRET: str = os.getenv("GOLDSKY_WEBHOOK_SECRET", "")
     GOLDSKY_IP_WHITELIST: str = os.getenv("GOLDSKY_IP_WHITELIST", "")  # Comma-separated
 
+    # --- Redis caching ---
+    # If unset/unreachable the cache layer transparently falls back to in-process memory,
+    # so the app keeps working even without Redis.
+    REDIS_URL: str = os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0")
+    CACHE_ENABLED: bool = os.getenv("CACHE_ENABLED", "true").lower() == "true"
+
+    # --- Whale cap ---
+    # Max closed positions to fetch per wallet (most-recent). Keeps mega-whale fetches
+    # fast and identical between the leaderboard enrichment and the profile page so they
+    # stay matched. 0 = no cap (full all-time history). Traders with fewer positions are
+    # unaffected (they fetch everything); only >cap whales are windowed to recent N.
+    CLOSED_POSITIONS_CAP: int = int(os.getenv("CLOSED_POSITIONS_CAP", "1000"))
+    # TTLs (seconds) per cached resource
+    CACHE_TTL_PROFILE_STAT: int = int(os.getenv("CACHE_TTL_PROFILE_STAT", "120"))
+    CACHE_TTL_LEADERBOARD: int = int(os.getenv("CACHE_TTL_LEADERBOARD", "60"))
+    CACHE_TTL_DASHBOARD: int = int(os.getenv("CACHE_TTL_DASHBOARD", "60"))
+
 settings = Settings()
 

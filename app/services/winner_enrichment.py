@@ -160,6 +160,8 @@ async def enrich_one_wallet(
         fetch_positions_for_wallet,
         fetch_leaderboard_stats,
     )
+    from app.core.config import settings
+    _CAP = settings.CLOSED_POSITIONS_CAP  # whale cap (0 = no cap); see config
 
     # ---- Step 1: fast official stats (drives stake_yield, independent of closed) ----
     official_pnl = 0.0
@@ -203,8 +205,8 @@ async def enrich_one_wallet(
         try:
             closed, active = await asyncio.wait_for(
                 asyncio.gather(
-                    fetch_closed_positions(wallet, limit=None),
-                    fetch_positions_for_wallet(wallet),
+                    fetch_closed_positions(wallet, limit=None, max_positions=(_CAP or None)),
+                    fetch_positions_for_wallet(wallet, max_positions=(_CAP or None)),
                 ),
                 timeout=timeout,
             )

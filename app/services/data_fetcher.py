@@ -738,7 +738,8 @@ async def fetch_positions_for_wallet(
     sort_direction: Optional[str] = None,
     size_threshold: Optional[float] = None,
     limit: Optional[int] = None,
-    offset: Optional[int] = None
+    offset: Optional[int] = None,
+    max_positions: Optional[int] = None,
 ) -> List[Dict]:
     """
     Fetch positions for a wallet address from Polymarket Data API.
@@ -813,7 +814,7 @@ async def fetch_positions_for_wallet(
         more_data_available = True
         
         # Hard limit to prevent extremely long / infinite fetches for huge wallets
-        MAX_POSITIONS = 5000 
+        MAX_POSITIONS = max_positions if max_positions else 5000  # caller can lower this (whale cap)
         
         print(f"DEBUG: Starting parallel fetch for active positions. Initial count: {len(all_positions)}")
         import time
@@ -1264,7 +1265,8 @@ async def fetch_closed_positions(
     wallet_address: str,
     limit: Optional[int] = None,
     offset: Optional[int] = None,
-    time_period: Optional[str] = None
+    time_period: Optional[str] = None,
+    max_positions: Optional[int] = None,
 ) -> List[Dict]:
     """
     Fetch closed positions for a wallet address from Polymarket Data API.
@@ -1348,7 +1350,13 @@ async def fetch_closed_positions(
         if len(first_page_data) < fetch_limit:
             # Done in one page
             return _filter_by_time_period(all_positions, time_period)
-            
+
+        # Cap: stop early once we have the most-recent `max_positions` (positions are
+        # sorted timestamp DESC, so these are the latest). Used to keep mega-whale fetches
+        # fast (and identical between leaderboard + profile).
+        if max_positions and len(all_positions) >= max_positions:
+            return _filter_by_time_period(all_positions[:max_positions], time_period)
+
         # Step 2: Parallel fetch for remaining pages (aggressive batching for speed; short delay to avoid 403)
         MAX_BATCH_SIZE = 20  # Parallel requests per batch (20 * 50 = 1000 positions per batch)
         BATCH_DELAY_SECONDS = 0.25  # Short delay between batches to stay under rate limit
@@ -1397,7 +1405,11 @@ async def fetch_closed_positions(
                     else:
                         all_positions.append(item)
 
-            if batch_has_end or len(valid_batch_items) == 0:
+            # Cap reached — stop paginating (keep most-recent max_positions).
+            if max_positions and len(all_positions) >= max_positions:
+                all_positions = all_positions[:max_positions]
+                more_data_available = False
+            elif batch_has_end or len(valid_batch_items) == 0:
                 more_data_available = False
             else:
                 batch_offset += (current_batch_size * fetch_limit)

@@ -1323,14 +1323,17 @@ async def get_global_dashboard_stats(session: AsyncSession, period: str = "all")
 async def get_profile_stat_data(wallet_address: str, force_refresh: bool = False, skip_trades: bool = False) -> Dict[str, Any]:
     """
     Aggregate ALL necessary data for the wallet profile stats by fetching directly from Polymarket APIs.
-    Bypasses the local database entirely. No in-memory or Redis cache; every request fetches live.
-    
+    Bypasses the local database. Results are cached (Redis, with in-memory fallback) for
+    settings.CACHE_TTL_PROFILE_STAT seconds; pass force_refresh=True to bypass + refresh.
+
     Args:
         wallet_address: Wallet address to fetch data for
-        force_refresh: Unused (kept for API compatibility)
+        force_refresh: Skip the cache and recompute (then overwrite the cached value)
         skip_trades: Skip fetching trade history (for initial load performance)
     """
     import asyncio
+    from app.core.cache import cache_get_json, cache_set_json
+    from app.core.config import settings
     from app.services.data_fetcher import (
         fetch_positions_for_wallet,
         fetch_closed_positions,
@@ -1346,10 +1349,18 @@ async def get_profile_stat_data(wallet_address: str, force_refresh: bool = False
         fetch_wallet_address_from_profile_page,
     )
 
+    # Cache: profile-stat is the heaviest endpoint (9 Polymarket calls, up to 90s).
+    # Key by wallet + skip_trades since the two variants return different payloads.
+    _cache_key = f"profilestat:{wallet_address.lower()}:{int(bool(skip_trades))}"
+    if not force_refresh:
+        _cached = await cache_get_json(_cache_key)
+        if _cached is not None:
+            return _cached
+
     # No limit: fetch all closed positions in parallel for full scoring and market distribution.
     tasks = {
-        "positions": fetch_positions_for_wallet(wallet_address),
-        "closed_positions": fetch_closed_positions(wallet_address, limit=None),
+        "positions": fetch_positions_for_wallet(wallet_address, max_positions=(settings.CLOSED_POSITIONS_CAP or None)),
+        "closed_positions": fetch_closed_positions(wallet_address, limit=None, max_positions=(settings.CLOSED_POSITIONS_CAP or None)),
         "user_pnl": fetch_user_pnl(wallet_address),
         "profile": fetch_profile_stats(wallet_address),
         "portfolio_value": fetch_portfolio_value(wallet_address),
@@ -1756,6 +1767,12 @@ async def get_profile_stat_data(wallet_address: str, force_refresh: bool = False
         "primary_edge": primary_edge,
         "data_origin": data_origin,
     }
+
+    # Cache the assembled payload (best-effort; never blocks the response).
+    try:
+        await cache_set_json(_cache_key, out, settings.CACHE_TTL_PROFILE_STAT)
+    except Exception:
+        pass
 
     return out
 

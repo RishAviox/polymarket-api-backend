@@ -564,6 +564,15 @@ async def get_live_biggest_winners(
     First request per period may be slower while enrichment runs.
     """
     try:
+        # 0. Cache: this serves a large payload (up to 3000 rows) from the REMOTE DB on
+        # every page load. A short TTL avoids re-querying + re-serializing each request.
+        from app.core.cache import cache_get_json, cache_set_json
+        from app.core.config import settings as _settings
+        _ck = f"lb:biggest:{time_period}:{category}:{limit}:{offset}"
+        _cached = await cache_get_json(_ck)
+        if _cached is not None:
+            return LeaderboardResponse(**_cached)
+
         # 1. Try DB first (instant)
         from app.services.biggest_winners_db import get_winners_from_db
         db_winners = await get_winners_from_db(time_period, limit, category=category)
@@ -587,12 +596,14 @@ async def get_live_biggest_winners(
                     winning_trades=0,
                     total_stakes=float(e.get("vol", 0.0)),
                 ))
-            return LeaderboardResponse(
+            resp = LeaderboardResponse(
                 period=time_period,
                 metric="biggest_winners",
                 count=len(entries),
                 entries=entries
             )
+            await cache_set_json(_ck, resp.model_dump(), _settings.CACHE_TTL_LEADERBOARD)
+            return resp
 
         # 2. No DB data for this category — fetch from API + merge scoring from "overall" DB
         from app.services.data_fetcher import fetch_biggest_winners_by_period
@@ -671,12 +682,14 @@ async def get_live_biggest_winners(
         except Exception:
             pass
 
-        return LeaderboardResponse(
+        resp = LeaderboardResponse(
             period=time_period,
             metric="biggest_winners",
             count=len(entries),
             entries=entries
         )
+        await cache_set_json(_ck, resp.model_dump(), _settings.CACHE_TTL_LEADERBOARD)
+        return resp
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

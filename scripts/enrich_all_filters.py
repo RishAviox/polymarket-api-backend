@@ -25,6 +25,10 @@ CATEGORIES = [
 BATCH = 5           # wallets enriched concurrently
 MAX_PASSES = 4      # retry passes for wallets that failed earlier passes
 GAP_SECONDS = 0.4   # pause between batches to stay under Polymarket rate limits
+STALE_HOURS = 12    # refresh a wallet's metrics if last computed more than this long ago
+REFRESH_LIMIT = 6000  # max distinct wallets per run (rotation bound; loop covers the rest)
+VISIBLE_TOP = 3000  # only refresh wallets shown on the leaderboard (top N by rank per
+                    # period+category) — skip the ~40k off-screen accumulated wallets.
 
 
 async def main():
@@ -71,7 +75,11 @@ async def main():
                             "vol": vol,
                             "rank": w.get("rank", 0),
                             "win_rate": float(api_wr) if api_wr is not None else None,
-                            "stake_yield": (pnl / vol * 100) if vol > 0 else None,
+                            # Leave stake_yield for Phase 2 to fill as ALL-TIME ROI (to
+                            # match the profile). Do NOT store per-period pnl/vol here —
+                            # that produced the wild day-ROI values (e.g. 144%) that did
+                            # not match the profile's all-time stake yield.
+                            "stake_yield": None,
                             "final_score": None,
                         })
                     saved = await save_winners_to_db(period, quick, category=category)
@@ -100,11 +108,24 @@ async def main():
     pnl_median = 0.0
 
     async def load_targets():
+        # Scope to the VISIBLE leaderboard (top N by rank per period+category) that is
+        # NULL or stale (>STALE_HOURS). Oldest-first so the loop rotates; capped per run.
         async with engine.begin() as conn:
-            # NULL = not computed. 0 is a valid value and is NOT re-fetched.
             r = await conn.execute(text(
-                "SELECT DISTINCT wallet_address FROM biggest_winners "
-                "WHERE win_rate IS NULL OR final_score IS NULL OR stake_yield IS NULL"
+                f"""
+                WITH visible AS (
+                    SELECT wallet_address, rank, win_rate, final_score, stake_yield, enriched_at,
+                           ROW_NUMBER() OVER (PARTITION BY period, category ORDER BY rank ASC) AS rn
+                    FROM biggest_winners
+                )
+                SELECT wallet_address FROM visible
+                WHERE rn <= {VISIBLE_TOP}
+                  AND (win_rate IS NULL OR final_score IS NULL OR stake_yield IS NULL
+                       OR enriched_at IS NULL OR enriched_at < now() - interval '{STALE_HOURS} hours')
+                GROUP BY wallet_address
+                ORDER BY MIN(rank) ASC
+                LIMIT {REFRESH_LIMIT}
+                """
             ))
             return [row[0] for row in r.fetchall()]
 
@@ -115,6 +136,7 @@ async def main():
     written = 0
     phase2_start = time.time()
     fallbacks = {}  # wallet -> latest best-effort (win_rate, final_score) from official data
+    protect = set()  # active traders (volume>0) whose fetch failed — do NOT coerce to 0
 
     for pass_no in range(1, MAX_PASSES + 1):
         if not wallets:
@@ -127,30 +149,30 @@ async def main():
 
             for wallet, res in zip(batch, results):
                 fallbacks[wallet] = (res.get("fallback_win_rate"), res.get("fallback_final_score"))
+                if res.get("scores_ok"):
+                    protect.discard(wallet)
+                elif (res.get("volume") or 0) > 0:
+                    protect.add(wallet)  # active trader, fetch failed → don't zero it
             try:
                 async with engine.begin() as conn:
                     for wallet, res in zip(batch, results):
-                        # Fill ONLY columns currently NULL, and only with real values —
-                        # never modify an existing value. Each field is independent so
-                        # stake_yield is saved even if the closed-positions fetch failed.
-                        if res.get("win_rate") is not None:
-                            await conn.execute(
-                                text("UPDATE biggest_winners SET win_rate = :v "
-                                     "WHERE wallet_address = :w AND win_rate IS NULL"),
-                                {"v": res["win_rate"], "w": wallet},
-                            )
-                        if res.get("final_score") is not None:
-                            await conn.execute(
-                                text("UPDATE biggest_winners SET final_score = :v "
-                                     "WHERE wallet_address = :w AND final_score IS NULL"),
-                                {"v": res["final_score"], "w": wallet},
-                            )
-                        if res.get("stake_yield") is not None:
-                            await conn.execute(
-                                text("UPDATE biggest_winners SET stake_yield = :v "
-                                     "WHERE wallet_address = :w AND stake_yield IS NULL"),
-                                {"v": res["stake_yield"], "w": wallet},
-                            )
+                        # REFRESH: overwrite each metric with the fresh value, but keep the
+                        # last good value if this fetch failed (COALESCE(:new, existing)) —
+                        # never clobber with junk. stamp enriched_at so the rotation skips
+                        # this wallet for STALE_HOURS. Updates all of the wallet's rows.
+                        await conn.execute(
+                            text("""
+                                UPDATE biggest_winners SET
+                                    win_rate     = COALESCE(:wr, win_rate),
+                                    final_score  = COALESCE(:fs, final_score),
+                                    stake_yield  = COALESCE(:sy, stake_yield),
+                                    all_time_pnl = COALESCE(:atp, all_time_pnl),
+                                    enriched_at  = NOW()
+                                WHERE wallet_address = :w
+                            """),
+                            {"wr": res.get("win_rate"), "fs": res.get("final_score"),
+                             "sy": res.get("stake_yield"), "atp": res.get("total_pnl"), "w": wallet},
+                        )
                 # Commit succeeded — tally results.
                 for wallet, res in zip(batch, results):
                     if res.get("scores_ok"):
@@ -198,21 +220,24 @@ async def main():
                 if fb_wr is not None or fb_fs is not None:
                     fb_filled += 1
 
-    # Step B — coerce to 0. We attempted live for every wallet this run; any cell still
-    # NULL means live had no data, so set it to 0 (never leave "—").
+    # Step B — coerce to 0 for cells still NULL (no live data) — EXCEPT active traders
+    # (volume>0) whose fetch merely failed: leave them NULL for retry (a wrong 0% on a
+    # real trader is worse than a brief "—").
     coerced = 0
-    if original_targets:
+    coerce_targets = [w for w in original_targets if w not in protect]
+    if coerce_targets:
         async with engine.begin() as conn:
             res = await conn.execute(
                 text("""
                     UPDATE biggest_winners SET
                         win_rate    = COALESCE(win_rate, 0),
                         stake_yield = COALESCE(stake_yield, 0),
-                        final_score = COALESCE(final_score, 0)
+                        final_score = COALESCE(final_score, 0),
+                        enriched_at = COALESCE(enriched_at, NOW())
                     WHERE wallet_address = ANY(:wallets)
                       AND (win_rate IS NULL OR stake_yield IS NULL OR final_score IS NULL)
                 """),
-                {"wallets": original_targets},
+                {"wallets": coerce_targets},
             )
             coerced = res.rowcount
 
