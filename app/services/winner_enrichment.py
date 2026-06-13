@@ -164,24 +164,32 @@ async def enrich_one_wallet(
     _CAP = settings.CLOSED_POSITIONS_CAP  # whale cap (0 = no cap); see config
 
     # ---- Step 1: fast official stats (drives stake_yield, independent of closed) ----
+    # Retry: this cheap call transiently returns vol=0 or fails under load. If we don't
+    # get a positive volume, stake_yield can't be computed and the write keeps the OLD
+    # (possibly per-period) value via COALESCE — which is exactly how a few top traders
+    # kept a stale stake_yield. Retrying until vol>0 makes it reliable.
     official_pnl = 0.0
     official_vol = 0.0
     official_rank = 0
     api_win_rate: Optional[float] = None
     api_total_trades: Optional[int] = None
-    try:
-        lb = await asyncio.wait_for(
-            fetch_leaderboard_stats(wallet, time_period="all", order_by="VOL"),
-            timeout=20.0,
-        )
-        if isinstance(lb, dict):
-            official_pnl = float(lb.get("pnl") or 0.0)
-            official_vol = float(lb.get("volume") or 0.0)
-            official_rank = lb.get("rank") or 0
-            api_win_rate = lb.get("win_rate")
-            api_total_trades = lb.get("total_trades")
-    except Exception:
-        pass
+    for _attempt in range(3):
+        try:
+            lb = await asyncio.wait_for(
+                fetch_leaderboard_stats(wallet, time_period="all", order_by="VOL"),
+                timeout=20.0,
+            )
+            if isinstance(lb, dict):
+                official_pnl = float(lb.get("pnl") or 0.0)
+                official_vol = float(lb.get("volume") or 0.0)
+                official_rank = lb.get("rank") or 0
+                api_win_rate = lb.get("win_rate")
+                api_total_trades = lb.get("total_trades")
+        except Exception:
+            pass
+        if official_vol > 0:
+            break  # got a usable volume → stake_yield computable
+        await asyncio.sleep(1.0 * (_attempt + 1))
 
     stake_yield: Optional[float] = None
     if official_vol > 0:
