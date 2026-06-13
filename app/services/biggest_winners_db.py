@@ -45,16 +45,22 @@ async def save_winners_to_db(period: str, winners: List[Dict[str, Any]], categor
                     VALUES (:period, :category, :rank, :wallet, :name, :pseudonym, :profile_image,
                             :pnl, :all_time_pnl, :volume, :win_rate, :stake_yield, :final_score, NOW())
                     ON CONFLICT (period, category, wallet_address) DO UPDATE SET
+                        -- Period-specific data: always refresh from the incoming row.
                         rank = EXCLUDED.rank,
                         name = COALESCE(EXCLUDED.name, biggest_winners.name),
                         pseudonym = COALESCE(EXCLUDED.pseudonym, biggest_winners.pseudonym),
                         profile_image = COALESCE(EXCLUDED.profile_image, biggest_winners.profile_image),
                         pnl = EXCLUDED.pnl,
-                        all_time_pnl = COALESCE(EXCLUDED.all_time_pnl, biggest_winners.all_time_pnl),
                         volume = EXCLUDED.volume,
-                        win_rate = COALESCE(EXCLUDED.win_rate, biggest_winners.win_rate),
-                        stake_yield = COALESCE(EXCLUDED.stake_yield, biggest_winners.stake_yield),
-                        final_score = COALESCE(EXCLUDED.final_score, biggest_winners.final_score),
+                        -- Enriched all-time metrics: KEEP the existing value, only fill if NULL.
+                        -- Callers of this upsert (Phase-1 fetch, live endpoint, scripts) may pass
+                        -- PER-PERIOD stake_yield / API win_rate; we must NOT let them overwrite the
+                        -- authoritative all-time values written by the enrichment (which uses a
+                        -- direct UPDATE, not this upsert). Existing-wins prevents re-corruption.
+                        all_time_pnl = COALESCE(biggest_winners.all_time_pnl, EXCLUDED.all_time_pnl),
+                        win_rate = COALESCE(biggest_winners.win_rate, EXCLUDED.win_rate),
+                        stake_yield = COALESCE(biggest_winners.stake_yield, EXCLUDED.stake_yield),
+                        final_score = COALESCE(biggest_winners.final_score, EXCLUDED.final_score),
                         updated_at = NOW()
                 """),
                 {
