@@ -31,6 +31,36 @@ from app.services.leaderboard_service import (
     process_trader_data_points,
     calculate_scores_and_rank_with_percentiles,
 )
+from app.services.scoring_engine import get_polyrating_bonus
+
+
+def _apply_profile_display_bonus(
+    final_score: float, total_trades: int, score_win_rate: float
+) -> float:
+    """
+    Make the stored leaderboard final_score equal the number the PROFILE PAGE shows.
+
+    The profile page does NOT render the backend final_score directly. In
+    ProfileStat.tsx the displayed Final Rating is:
+
+        n = total_trades
+        displayScore = (n < 20) ? 0
+                     : min(99.9, final_score * (1 + getPolyratingBonus(n, score_win_rate)))
+
+    (see useProfileStat.ts line 33 — win_score is mapped from the backend's
+    score_win_rate — and ProfileStat.tsx line 762). getPolyratingBonus is the SAME
+    bonus the backend already folded into final_score, so the profile effectively
+    applies it a SECOND time at render. score_win_rate is on a 0-100 scale, so for
+    any trader with >=100 predictions the bonus saturates at +10%.
+
+    The leaderboard table shows the stored final_score raw, so to make
+    leaderboard == profile for every trader we replicate that exact display
+    transform here and store the result.
+    """
+    if total_trades < 20:
+        return 0.0
+    bonus = get_polyrating_bonus(total_trades, score_win_rate)
+    return min(99.9, max(0.0, final_score * (1.0 + bonus)))
 
 
 def _move_resolved_to_closed(
@@ -121,7 +151,16 @@ def _fallback_from_official(
     try:
         scored = calculate_scores_and_rank_with_percentiles([metrics], pnl_median=pnl_median)["traders"][0]
         fb_win_rate = round(float(scored.get("win_rate", 0.0) or 0.0), 4) if api_win_rate is not None else None
-        fb_final = round(float(scored.get("final_score", 0.0) or 0.0), 4)
+        # Same profile-display transform as the accurate path, so a fallback row
+        # still matches the profile page.
+        fb_final = round(
+            _apply_profile_display_bonus(
+                float(scored.get("final_score", 0.0) or 0.0),
+                int(scored.get("total_trades", 0) or 0),
+                float(scored.get("score_win_rate", 0.0) or 0.0),
+            ),
+            4,
+        )
         return fb_win_rate, fb_final
     except Exception:
         return (round(wr, 4) if api_win_rate is not None else None), None
@@ -244,7 +283,17 @@ async def enrich_one_wallet(
             scored = scored_res["traders"][0] if scored_res.get("traders") else metrics
 
             win_rate = round(float(scored.get("win_rate", 0.0) or 0.0), 4)
-            final_score = round(float(scored.get("final_score", 0.0) or 0.0), 4)
+            # Store the PROFILE-DISPLAYED rating (backend final_score after the
+            # profile's render-time bonus) so leaderboard == profile. See
+            # _apply_profile_display_bonus.
+            final_score = round(
+                _apply_profile_display_bonus(
+                    float(scored.get("final_score", 0.0) or 0.0),
+                    int(scored.get("total_trades", 0) or 0),
+                    float(scored.get("score_win_rate", 0.0) or 0.0),
+                ),
+                4,
+            )
             total_pnl = float(scored.get("total_pnl", 0.0) or 0.0)
             scores_ok = True
 
