@@ -591,10 +591,13 @@ async def get_live_biggest_winners(
                     roi=float(e.get("stake_yield")) if e.get("stake_yield") is not None else None,
                     win_rate=float(e.get("win_rate")) if e.get("win_rate") is not None else None,
                     final_score=float(e.get("final_score")) if e.get("final_score") is not None else None,
-                    total_trades=0,
+                    # total_trades + score_win_rate let the FE apply the SAME Polyrating
+                    # display bonus the profile page applies, so the two UIs match.
+                    total_trades=int(e.get("total_trades")) if e.get("total_trades") is not None else 0,
                     total_trades_with_pnl=0,
                     winning_trades=0,
                     total_stakes=float(e.get("vol", 0.0)),
+                    score_win_rate=float(e.get("score_win_rate")) if e.get("score_win_rate") is not None else 0.0,
                 ))
             resp = LeaderboardResponse(
                 period=time_period,
@@ -641,6 +644,9 @@ async def get_live_biggest_winners(
                 win_rate = float(api_wr)  # fall back to API-provided win rate
             final_score = sc.get("final_score")
             at_pnl = sc.get("all_time_pnl")
+            # Carry the FE-bonus inputs over from the scored overall DB row.
+            predictions = sc.get("total_trades")
+            score_win_rate = sc.get("score_win_rate")
             # Stake yield from this row's pnl/vol; fall back to scoring DB's value.
             stake_yield = (pnl / vol * 100) if vol > 0 else sc.get("stake_yield")
 
@@ -656,6 +662,8 @@ async def get_live_biggest_winners(
                 "win_rate": float(win_rate) if win_rate is not None else None,
                 "stake_yield": float(stake_yield) if stake_yield is not None else None,
                 "final_score": float(final_score) if final_score is not None else None,
+                "total_trades": int(predictions) if predictions is not None else None,
+                "score_win_rate": float(score_win_rate) if score_win_rate is not None else None,
             }
             to_save.append(entry_data)
 
@@ -670,10 +678,11 @@ async def get_live_biggest_winners(
                 roi=entry_data["stake_yield"],
                 win_rate=entry_data["win_rate"],
                 final_score=entry_data["final_score"],
-                total_trades=0,
+                total_trades=int(predictions) if predictions is not None else 0,
                 total_trades_with_pnl=0,
                 winning_trades=0,
                 total_stakes=vol,
+                score_win_rate=float(score_win_rate) if score_win_rate is not None else 0.0,
             ))
 
         # Save to DB for instant reads next time

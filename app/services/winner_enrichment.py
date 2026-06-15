@@ -31,36 +31,6 @@ from app.services.leaderboard_service import (
     process_trader_data_points,
     calculate_scores_and_rank_with_percentiles,
 )
-from app.services.scoring_engine import get_polyrating_bonus
-
-
-def _apply_profile_display_bonus(
-    final_score: float, total_trades: int, score_win_rate: float
-) -> float:
-    """
-    Make the stored leaderboard final_score equal the number the PROFILE PAGE shows.
-
-    The profile page does NOT render the backend final_score directly. In
-    ProfileStat.tsx the displayed Final Rating is:
-
-        n = total_trades
-        displayScore = (n < 20) ? 0
-                     : min(99.9, final_score * (1 + getPolyratingBonus(n, score_win_rate)))
-
-    (see useProfileStat.ts line 33 — win_score is mapped from the backend's
-    score_win_rate — and ProfileStat.tsx line 762). getPolyratingBonus is the SAME
-    bonus the backend already folded into final_score, so the profile effectively
-    applies it a SECOND time at render. score_win_rate is on a 0-100 scale, so for
-    any trader with >=100 predictions the bonus saturates at +10%.
-
-    The leaderboard table shows the stored final_score raw, so to make
-    leaderboard == profile for every trader we replicate that exact display
-    transform here and store the result.
-    """
-    if total_trades < 20:
-        return 0.0
-    bonus = get_polyrating_bonus(total_trades, score_win_rate)
-    return min(99.9, max(0.0, final_score * (1.0 + bonus)))
 
 
 def _move_resolved_to_closed(
@@ -111,9 +81,10 @@ def _fallback_from_official(
     api_win_rate: Optional[float],
     api_total_trades: Optional[int],
     pnl_median: Optional[float],
-) -> tuple[Optional[float], Optional[float]]:
+) -> tuple[Optional[float], Optional[float], Optional[int], Optional[float]]:
     """
-    Best-effort (win_rate, final_score) from official leaderboard data ONLY — no
+    Best-effort (win_rate, final_score, total_trades, score_win_rate) from official
+    leaderboard data ONLY — no
     per-wallet position fetch. Used as a last resort so a row is never left blank when
     the accurate position-based compute keeps failing.
 
@@ -126,7 +97,7 @@ def _fallback_from_official(
     when one succeeds (callers fill only still-NULL columns).
     """
     if official_vol <= 0 and not official_pnl and api_win_rate is None:
-        return None, None  # nothing to base a fallback on
+        return None, None, None, None  # nothing to base a fallback on
 
     wr = float(api_win_rate) if api_win_rate is not None else 0.0
     total_stakes = official_vol if official_vol > 0 else abs(official_pnl)
@@ -151,19 +122,13 @@ def _fallback_from_official(
     try:
         scored = calculate_scores_and_rank_with_percentiles([metrics], pnl_median=pnl_median)["traders"][0]
         fb_win_rate = round(float(scored.get("win_rate", 0.0) or 0.0), 4) if api_win_rate is not None else None
-        # Same profile-display transform as the accurate path, so a fallback row
-        # still matches the profile page.
-        fb_final = round(
-            _apply_profile_display_bonus(
-                float(scored.get("final_score", 0.0) or 0.0),
-                int(scored.get("total_trades", 0) or 0),
-                float(scored.get("score_win_rate", 0.0) or 0.0),
-            ),
-            4,
-        )
-        return fb_win_rate, fb_final
+        # BASE final_score — the frontend applies the display bonus at render.
+        fb_final = round(float(scored.get("final_score", 0.0) or 0.0), 4)
+        fb_predictions = int(scored.get("total_trades", 0) or 0)
+        fb_score_wr = round(float(scored.get("score_win_rate", 0.0) or 0.0), 4)
+        return fb_win_rate, fb_final, fb_predictions, fb_score_wr
     except Exception:
-        return (round(wr, 4) if api_win_rate is not None else None), None
+        return (round(wr, 4) if api_win_rate is not None else None), None, int(api_total_trades or 0) or None, None
 
 
 async def enrich_one_wallet(
@@ -237,7 +202,8 @@ async def enrich_one_wallet(
     # Best-effort fallback computed from the cheap official data only (no positions).
     # Used by callers ONLY as a last resort when the accurate position-based compute
     # never succeeds, so a row is never left blank ("—").
-    fallback_win_rate, fallback_final_score = _fallback_from_official(
+    (fallback_win_rate, fallback_final_score,
+     fallback_predictions, fallback_score_win_rate) = _fallback_from_official(
         official_pnl, official_vol, api_win_rate, api_total_trades, pnl_median
     )
 
@@ -245,6 +211,8 @@ async def enrich_one_wallet(
     win_rate: Optional[float] = None
     final_score: Optional[float] = None
     total_pnl: Optional[float] = None
+    predictions: Optional[int] = None       # total_trades — feeds the FE display bonus gate
+    score_win_rate: Optional[float] = None  # blended win-score (0-100) — feeds the FE bonus band
     scores_ok = False
     last_err: Optional[Exception] = None
 
@@ -283,17 +251,13 @@ async def enrich_one_wallet(
             scored = scored_res["traders"][0] if scored_res.get("traders") else metrics
 
             win_rate = round(float(scored.get("win_rate", 0.0) or 0.0), 4)
-            # Store the PROFILE-DISPLAYED rating (backend final_score after the
-            # profile's render-time bonus) so leaderboard == profile. See
-            # _apply_profile_display_bonus.
-            final_score = round(
-                _apply_profile_display_bonus(
-                    float(scored.get("final_score", 0.0) or 0.0),
-                    int(scored.get("total_trades", 0) or 0),
-                    float(scored.get("score_win_rate", 0.0) or 0.0),
-                ),
-                4,
-            )
+            # final_score is the BASE rating (same value the profile API returns). The
+            # +polyrating display bonus is applied at RENDER time by the frontend
+            # (utils/scoring.ts), identically on the profile and the leaderboard, using
+            # predictions + score_win_rate below — so the two UIs always match.
+            final_score = round(float(scored.get("final_score", 0.0) or 0.0), 4)
+            predictions = int(scored.get("total_trades", 0) or 0)
+            score_win_rate = round(float(scored.get("score_win_rate", 0.0) or 0.0), 4)
             total_pnl = float(scored.get("total_pnl", 0.0) or 0.0)
             scores_ok = True
 
@@ -313,13 +277,17 @@ async def enrich_one_wallet(
 
     return {
         "win_rate": win_rate,
-        "final_score": final_score,
+        "final_score": final_score,          # BASE rating; FE applies the display bonus
         "stake_yield": round(stake_yield, 4) if stake_yield is not None else None,
         "total_pnl": total_pnl,
         "volume": official_vol or None,
+        "predictions": predictions,          # total_trades — FE bonus gate (>=100, <20)
+        "score_win_rate": score_win_rate,    # blended win-score 0-100 — FE bonus band
         "scores_ok": scores_ok,
         # Last-resort values from official data, for rows the accurate compute can't reach.
         "fallback_win_rate": fallback_win_rate,
         "fallback_final_score": fallback_final_score,
+        "fallback_predictions": fallback_predictions,
+        "fallback_score_win_rate": fallback_score_win_rate,
         "error": (str(last_err) if last_err and not scores_ok else None),
     }

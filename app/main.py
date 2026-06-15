@@ -160,9 +160,13 @@ async def startup_event():
                 for wallet, sc in wallet_scores.items():
                     wr = sc.get("win_rate")
                     fs = sc.get("final_score")
+                    pred = sc.get("total_trades")
+                    swr = sc.get("score_win_rate")
                     if wr is not None or fs is not None:
                         try:
-                            # Always overwrite with latest values from profile-stat pipeline
+                            # Always overwrite with latest values from profile-stat pipeline.
+                            # final_score is the BASE rating; total_trades + score_win_rate let
+                            # the frontend apply the same display bonus as the profile page.
                             updates = []
                             params = {"w": wallet}
                             if wr is not None:
@@ -171,6 +175,12 @@ async def startup_event():
                             if fs is not None:
                                 updates.append("final_score = :fs")
                                 params["fs"] = fs
+                            if pred is not None:
+                                updates.append("total_trades = :pred")
+                                params["pred"] = pred
+                            if swr is not None:
+                                updates.append("score_win_rate = :swr")
+                                params["swr"] = swr
                             if updates:
                                 await session.execute(
                                     sa_text(f"UPDATE biggest_winners SET {', '.join(updates)} WHERE wallet_address = :w"),
@@ -188,7 +198,9 @@ async def startup_event():
     async def _safe_enrich(wallet, get_profile_stat_data):
         """
         Uses the SAME profile-stat scoring pipeline as the profile page.
-        Returns exact same win_rate + final_score values.
+        Returns the BASE win_rate + final_score (the frontend applies the Polyrating
+        display bonus at render). Also returns total_trades + score_win_rate so the
+        leaderboard frontend can apply that SAME bonus and match the profile page.
         """
         try:
             data = await asyncio.wait_for(
@@ -202,6 +214,8 @@ async def startup_event():
                 "final_score": metrics.get("final_score"),
                 "all_time_pnl": metrics.get("total_pnl"),
                 "profileImage": profile.get("profileImage"),
+                "total_trades": metrics.get("total_trades"),
+                "score_win_rate": metrics.get("score_win_rate"),
             }
         except Exception:
             return {}

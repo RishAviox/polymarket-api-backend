@@ -41,9 +41,11 @@ async def save_winners_to_db(period: str, winners: List[Dict[str, Any]], categor
                 text("""
                     INSERT INTO biggest_winners
                     (period, category, rank, wallet_address, name, pseudonym, profile_image,
-                     pnl, all_time_pnl, volume, win_rate, stake_yield, final_score, updated_at)
+                     pnl, all_time_pnl, volume, win_rate, stake_yield, final_score,
+                     total_trades, score_win_rate, updated_at)
                     VALUES (:period, :category, :rank, :wallet, :name, :pseudonym, :profile_image,
-                            :pnl, :all_time_pnl, :volume, :win_rate, :stake_yield, :final_score, NOW())
+                            :pnl, :all_time_pnl, :volume, :win_rate, :stake_yield, :final_score,
+                            :total_trades, :score_win_rate, NOW())
                     ON CONFLICT (period, category, wallet_address) DO UPDATE SET
                         -- Period-specific data: always refresh from the incoming row.
                         rank = EXCLUDED.rank,
@@ -61,6 +63,8 @@ async def save_winners_to_db(period: str, winners: List[Dict[str, Any]], categor
                         win_rate = COALESCE(biggest_winners.win_rate, EXCLUDED.win_rate),
                         stake_yield = COALESCE(biggest_winners.stake_yield, EXCLUDED.stake_yield),
                         final_score = COALESCE(biggest_winners.final_score, EXCLUDED.final_score),
+                        total_trades = COALESCE(biggest_winners.total_trades, EXCLUDED.total_trades),
+                        score_win_rate = COALESCE(biggest_winners.score_win_rate, EXCLUDED.score_win_rate),
                         updated_at = NOW()
                 """),
                 {
@@ -77,6 +81,8 @@ async def save_winners_to_db(period: str, winners: List[Dict[str, Any]], categor
                     "win_rate": w.get("win_rate"),
                     "stake_yield": w.get("stake_yield") or w.get("roi"),
                     "final_score": w.get("final_score") or w.get("finalScore"),
+                    "total_trades": w.get("total_trades") if w.get("total_trades") is not None else w.get("predictions"),
+                    "score_win_rate": w.get("score_win_rate"),
                 }
             )
 
@@ -90,7 +96,8 @@ async def get_winners_from_db(period: str, limit: int = 100, category: str = "ov
         result = await session.execute(
             text("""
                 SELECT rank, wallet_address, name, pseudonym, profile_image,
-                       pnl, all_time_pnl, volume, win_rate, stake_yield, final_score
+                       pnl, all_time_pnl, volume, win_rate, stake_yield, final_score,
+                       total_trades, score_win_rate
                 FROM biggest_winners
                 WHERE period = :period AND category = :category
                 ORDER BY rank ASC
@@ -121,6 +128,9 @@ async def get_winners_from_db(period: str, limit: int = 100, category: str = "ov
             "roi": float(r[9]) if r[9] is not None else None,
             "final_score": float(r[10]) if r[10] is not None else None,
             "finalScore": float(r[10]) if r[10] is not None else None,
+            "total_trades": int(r[11]) if r[11] is not None else None,
+            "predictions": int(r[11]) if r[11] is not None else None,
+            "score_win_rate": float(r[12]) if r[12] is not None else None,
         }
         for r in rows
     ]

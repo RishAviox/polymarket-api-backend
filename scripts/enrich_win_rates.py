@@ -102,15 +102,18 @@ async def main():
         await conn.execute(
             text("""
                 UPDATE biggest_winners SET
-                    win_rate     = COALESCE(:wr, win_rate),
-                    final_score  = COALESCE(:fs, final_score),
-                    stake_yield  = COALESCE(:sy, stake_yield),
-                    all_time_pnl = COALESCE(:atp, all_time_pnl),
-                    enriched_at  = NOW()
+                    win_rate       = COALESCE(:wr, win_rate),
+                    final_score    = COALESCE(:fs, final_score),
+                    stake_yield    = COALESCE(:sy, stake_yield),
+                    all_time_pnl   = COALESCE(:atp, all_time_pnl),
+                    total_trades   = COALESCE(:pred, total_trades),
+                    score_win_rate = COALESCE(:swr, score_win_rate),
+                    enriched_at    = NOW()
                 WHERE wallet_address = :w
             """),
             {"wr": res.get("win_rate"), "fs": res.get("final_score"),
-             "sy": res.get("stake_yield"), "atp": res.get("total_pnl"), "w": wallet},
+             "sy": res.get("stake_yield"), "atp": res.get("total_pnl"),
+             "pred": res.get("predictions"), "swr": res.get("score_win_rate"), "w": wallet},
         )
 
     fallbacks = {}  # wallet -> latest best-effort (win_rate, final_score) from official data
@@ -130,7 +133,8 @@ async def main():
             results = await asyncio.gather(*[enrich_one_wallet(w, pnl_median) for w in batch])
 
             for wallet, res in zip(batch, results):
-                fallbacks[wallet] = (res.get("fallback_win_rate"), res.get("fallback_final_score"))
+                fallbacks[wallet] = (res.get("fallback_win_rate"), res.get("fallback_final_score"),
+                                     res.get("fallback_predictions"), res.get("fallback_score_win_rate"))
                 if res.get("scores_ok"):
                     protect.discard(wallet)  # succeeded — safe to keep/normal
                 elif (res.get("volume") or 0) > 0:
@@ -174,7 +178,7 @@ async def main():
         filled = 0
         async with engine.begin() as conn:
             for wallet in wallets:
-                fb_wr, fb_fs = fallbacks.get(wallet, (None, None))
+                fb_wr, fb_fs, fb_pred, fb_swr = fallbacks.get(wallet, (None, None, None, None))
                 if fb_wr is not None:
                     await conn.execute(
                         text("UPDATE biggest_winners SET win_rate = :v "
@@ -186,6 +190,18 @@ async def main():
                         text("UPDATE biggest_winners SET final_score = :v "
                              "WHERE wallet_address = :w AND final_score IS NULL"),
                         {"v": fb_fs, "w": wallet},
+                    )
+                if fb_pred is not None:
+                    await conn.execute(
+                        text("UPDATE biggest_winners SET total_trades = :v "
+                             "WHERE wallet_address = :w AND total_trades IS NULL"),
+                        {"v": fb_pred, "w": wallet},
+                    )
+                if fb_swr is not None:
+                    await conn.execute(
+                        text("UPDATE biggest_winners SET score_win_rate = :v "
+                             "WHERE wallet_address = :w AND score_win_rate IS NULL"),
+                        {"v": fb_swr, "w": wallet},
                     )
                 if fb_wr is not None or fb_fs is not None:
                     filled += 1
