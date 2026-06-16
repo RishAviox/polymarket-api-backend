@@ -970,18 +970,23 @@ async def fetch_profile_stats(proxy_address: str, username: Optional[str] = None
 
 async def fetch_user_traded_count(wallet_address: str) -> int:
     """
-    Fetch the total number of trades for a specific wallet address from Polymarket Profile API.
-    Used for Confidence Score calculations and dashboard statistics.
+    Total predictions (lifetime trades) Polymarket counts for this wallet — the exact
+    "Predictions" number shown on the trader's Polymarket profile page.
+
+    Source of truth: GET data-api.polymarket.com/traded?user=<wallet>
+        -> {"user": "0x...", "traded": 78104}
+
+    (The previous polymarket.com/api/profile/stats endpoint now returns 404, so this
+    had been silently returning 0 — which is why PolyRating fell back to the much
+    smaller position-based count.)
     """
     try:
-        url = "https://polymarket.com/api/profile/stats"
-        params = {"proxyAddress": wallet_address}
-        
-        # Use existing async_client
-        response = await async_client.get(url, params=params)
+        url = f"{settings.POLYMARKET_DATA_API_URL}/traded"
+        response = await async_client.get(url, params={"user": wallet_address})
         if response.status_code == 200:
             data = response.json()
-            return int(data.get("trades", 0))
+            if isinstance(data, dict) and data.get("traded") is not None:
+                return int(data["traded"])
     except Exception as e:
         print(f"⚠️ Error fetching user traded count: {e}")
     return 0

@@ -1530,16 +1530,20 @@ async def get_profile_stat_data(wallet_address: str, force_refresh: bool = False
         {"name": username}
     )
 
-    # Prediction count: use the best available source.
-    # 1. position_based_count = actual positions fetched (most reliable, no API blocks)
-    # 2. official_trade_count from polymarket.com/api/profile/stats (often 403-blocked on server)
-    # Take the maximum — if the official API came through and is higher, use it.
+    # total_trades / total_trades_with_pnl = the positions we ACTUALLY scored — the
+    # denominator for win_rate and the scoring inputs. Must NOT be Polymarket's lifetime
+    # trade count (often >> positions) or it would wreck win_rate (170 wins / 78,104).
+    # (Previously this max()'d in profile_stats["trades"], but that endpoint is blocked on
+    # the server and returns the lifetime count on the laptop — inconsistent. Use positions.)
     position_based_count = len(closed_positions) + len(active_positions)
-    official_trade_count = traded_count or (profile_stats.get("trades", 0) if profile_stats else 0)
-    best_count = max(position_based_count, official_trade_count)
-    if best_count > 0:
-        trader_metrics["total_trades"] = best_count
-        trader_metrics["total_trades_with_pnl"] = best_count
+    if position_based_count > 0:
+        trader_metrics["total_trades"] = position_based_count
+        trader_metrics["total_trades_with_pnl"] = position_based_count
+
+    # Polymarket's lifetime "Predictions" count (data-api /traded) — DISPLAY ONLY. The exact
+    # number shown on the trader's Polymarket profile. Never fed into scoring or win_rate;
+    # surfaced as scoring_metrics["predictions"] for the UI.
+    polymarket_predictions = int(traded_count) if traded_count else position_based_count
 
     # Override PnL and volume with official Polymarket leaderboard values BEFORE scoring
     # so that final_score, ROI, and the displayed metrics all use the same source of truth.
@@ -1640,6 +1644,9 @@ async def get_profile_stat_data(wallet_address: str, force_refresh: bool = False
         "risk_components": scored_trader.get("risk_components", {}),
         "final_score": scored_trader.get("final_score", 0.0),
         "total_trades": max(scored_trader.get("total_trades_with_pnl", 0), scored_trader.get("total_trades", 0)),
+        # Lifetime predictions from Polymarket's /traded API — DISPLAY ONLY (matches the
+        # "Predictions" number on the Polymarket profile). Not used in any score.
+        "predictions": polymarket_predictions,
         "total_trades_with_pnl": scored_trader.get("total_trades_with_pnl", 0),
         "winning_trades": scored_trader.get("winning_trades", 0),
         "losing_trades": scored_trader.get("streaks", {}).get("total_losses", 0) or scored_trader.get("losing_trades", 0),
@@ -1687,9 +1694,9 @@ async def get_profile_stat_data(wallet_address: str, force_refresh: bool = False
         if _official_vol > 0:
             scoring_metrics["roi"] = (_official_pnl / _official_vol) * 100.0
 
-    # Use the larger of: locally-counted trades (from positions), or the API count.
-    # traded_count from the profile API may be a small/limited number; local count is more complete.
-    scoring_metrics["total_trades"] = max(scoring_metrics["total_trades"], traded_count or 0)
+    # total_trades stays the POSITION-BASED count we actually scored (set above). The
+    # Polymarket lifetime trade count lives in scoring_metrics["predictions"] (display
+    # only) so it never inflates the win_rate denominator or the scoring inputs.
 
     # Tag rules: only when predictions < 30, by PnL tier (see user_tags.py)
     num_predictions = scoring_metrics.get("total_trades", 0) or 0
